@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ForeignKey, Integer, String
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -53,6 +55,18 @@ class Area(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     default_photo_url: Mapped[str | None] = mapped_column(String(2048))
     default_photo_attribution: Mapped[str | None] = mapped_column(String(500))
     default_photo_attribution_url: Mapped[str | None] = mapped_column(String(2048))
+    # Where the area is, from Google (POST /admin/areas/geocode): its center, its
+    # viewport as {"low": {"latitude", "longitude"}, "high": {...}} (Google's
+    # shape), and its Google place id. Place search prefers results inside a
+    # trip's areas when the itinerary doesn't say more precisely where the user
+    # is (app/services/search_bias.py). geo_fetched_at is set on every attempt,
+    # found or not, so a name Google doesn't know isn't retried every pass. The
+    # coordinates fall under Google's 30-day caching limit, like a Place's.
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    viewport: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    google_place_id: Mapped[str | None] = mapped_column(String(255))
+    geo_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     parent: Mapped["Area | None"] = relationship(remote_side="Area.id")
     # Candidate photos for this area (an admin picks one for the default above).

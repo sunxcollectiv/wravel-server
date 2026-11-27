@@ -242,6 +242,43 @@ class PlaceCreate(BaseModel):
     Everything else is filled in later (enrichment, then review)."""
 
     google_place_id: str = Field(min_length=1, max_length=255)
+    # The autocomplete session the id was picked from, if any (see
+    # GET /places/{trip_id}/search). Passed on to Google so the
+    # search and the pick are billed as one session.
+    session_token: str | None = Field(default=None, max_length=100)
+
+
+class PlacePrediction(BaseModel):
+    """One autocomplete suggestion. Pick it by sending `google_place_id` (and
+    the search's session_token) to POST /places. `source` says where the
+    suggestion came from. Today it is always "google", but our own places will
+    be mixed in later."""
+
+    source: Literal["google"] = "google"
+    google_place_id: str
+    name: str
+    secondary_text: str | None = None
+    types: list[str] = []
+    # Straight-line distance from where the search was biased, when it was.
+    distance_m: int | None = None
+
+
+class AreaGeocodeRequest(BaseModel):
+    """Which areas to look up on Google. Without `area_ids`, the next `limit`
+    areas that have never been geocoded or are due a refresh."""
+
+    area_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
+    limit: int = Field(default=50, ge=1, le=200)
+    # Look up the given areas even if their coordinates are recent.
+    force: bool = False
+
+
+class AreaGeocodeResponse(BaseModel):
+    geocoded: int
+    not_found: int
+    failed: int
+    # Areas still waiting for a first lookup or a refresh after this batch.
+    remaining: int
 
 
 class PhotoAttribution(ReadModel):

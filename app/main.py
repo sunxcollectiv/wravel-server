@@ -10,6 +10,7 @@ from app.api import (
     pricing,
     received_images,
     trip_items,
+    place_search,
     trips,
     users,
     webhooks,
@@ -35,7 +36,7 @@ TAGS_METADATA = [
     {"name": "users", "description": "The signed-in account, plus looking up other users by id or email."},
     {"name": "trips", "description": "Trips, their per-date day scaffolding, and membership (people on a trip, keyed by email)."},
     {"name": "trip items", "description": "Everything planned on a trip — lodging, transit (with legs), activities — plus participants and RSVPs."},
-    {"name": "places", "description": "Google-backed place records and their cached Place Details."},
+    {"name": "places", "description": "Google-backed place records and their cached Place Details, and trip-aware place search (autocomplete biased toward where the trip will be)."},
     {"name": "areas", "description": "The country / territory / city taxonomy trips are tagged with, and their cover photos."},
     {"name": "received-images", "description": "Importing a booking screenshot into your own trips in one call (POST /received/images/process)."},
     {"name": "notifications", "description": "The in-app inbox, per-category/channel preferences, and push-device registration."},
@@ -67,6 +68,7 @@ app.include_router(users.router)
 app.include_router(trips.router)
 app.include_router(trip_items.router)
 app.include_router(places.router)
+app.include_router(place_search.router)
 app.include_router(areas.router)
 app.include_router(received_images.router)  # user-facing POST /received/images/process
 app.include_router(notifications.router)

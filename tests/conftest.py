@@ -82,13 +82,30 @@ class FakeGooglePlaces(GooglePlacesClient):
         # What search_text returns for any query; tests set it per case.
         self.search_results: list[dict[str, Any]] = []
         self.searches: list[dict[str, Any]] = []
+        # What autocomplete returns for any input, and the calls it was given.
+        self.predictions: list[dict[str, Any]] = []
+        self.autocompletes: list[dict[str, Any]] = []
+        # Geocode answers by query; a query not listed is "not found".
+        self.geocodes: dict[str, dict[str, Any]] = {}
+        self.geocoded: list[str] = []
+        # The session token each fetch_place was given, in call order.
+        self.session_tokens: list[str | None] = []
 
     def search_text(self, query: str, **kwargs: Any) -> list[dict[str, Any]]:
         self.searches.append({"query": query, **kwargs})
         return self.search_results
 
-    def fetch_place(self, place_id: str) -> dict[str, Any]:
+    def autocomplete(self, text: str, **kwargs: Any) -> list[dict[str, Any]]:
+        self.autocompletes.append({"input": text, **kwargs})
+        return self.predictions
+
+    def geocode(self, query: str) -> dict[str, Any] | None:
+        self.geocoded.append(query)
+        return self.geocodes.get(query)
+
+    def fetch_place(self, place_id: str, *, session_token: str | None = None) -> dict[str, Any]:
         self.calls.append(place_id)
+        self.session_tokens.append(session_token)
         if place_id not in self.places:
             raise GooglePlaceNotFound(place_id)
         return self.places[place_id]

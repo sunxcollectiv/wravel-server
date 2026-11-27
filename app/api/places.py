@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -51,9 +53,12 @@ def _check_area(session: SessionDep, area_id: uuid.UUID | None) -> None:
         )
 
 
-def _fetch_place(places: GooglePlacesClient, place_id: str) -> dict:
+@contextmanager
+def google_errors() -> Iterator[None]:
+    """Turn a Google Places failure into the HTTP error a client should see:
+    503 when no key is set, 404 for an unknown place, 502 for anything else."""
     try:
-        return places.fetch_place(place_id)
+        yield
     except GooglePlacesNotConfigured:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Google Places is not configured"
@@ -78,13 +83,19 @@ def _commit_unique_place(session: SessionDep) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail) from None
 
 
-def _try_enrich(session: SessionDep, places: GooglePlacesClient, place: Place) -> None:
+def _try_enrich(
+    session: SessionDep,
+    places: GooglePlacesClient,
+    place: Place,
+    *,
+    session_token: str | None = None,
+) -> None:
     """Best-effort enrichment for a freshly created place. A bare stub is an
     acceptable outcome when Google can't answer (unknown id, not configured,
     network), so any failure is swallowed and the place is left to be refreshed
     later rather than failing the create."""
     try:
-        details = places.fetch_place(place.google_place_id)
+        details = places.fetch_place(place.google_place_id, session_token=session_token)
     except GooglePlacesError:
         session.rollback()  # nothing applied yet; just drop the empty transaction
         return
@@ -105,7 +116,11 @@ def create_place(
     same request. Get-or-create on the unique google_place_id: 200 if we already
     have it (returned as-is, no re-fetch), 201 if new. A new place is enriched
     best-effort — if Google can't answer it is left as a bare stub for a later
-    refresh, rather than failing the create."""
+    refresh, rather than failing the create.
+
+    When the id was picked from `GET /places/{trip_id}/search`,
+    send that search's `session_token` too. The Place Details call then ends
+    the autocomplete session, so Google bills the search as one session."""
     existing = session.scalar(
         select(Place).where(Place.google_place_id == payload.google_place_id)
     )
@@ -116,7 +131,7 @@ def create_place(
     place = Place(google_place_id=payload.google_place_id, created_by_id=user.id)
     session.add(place)
     _commit_unique_place(session)
-    _try_enrich(session, places, place)
+    _try_enrich(session, places, place, session_token=payload.session_token)
     return place
 
 
@@ -241,7 +256,8 @@ def refresh_place_from_google(
     place = _get_place(session, place_id)
     if place.google_place_id is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Place is not linked to a Google place")
-    details = _fetch_place(places, place.google_place_id)
+    with google_errors():
+        details = places.fetch_place(place.google_place_id)
     apply_google_place(place, details)
     apply_area_from_google(session, place, details)
     session.commit()
