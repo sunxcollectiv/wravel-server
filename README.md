@@ -461,14 +461,18 @@ make nearby results rank higher. It only ever biases, never filters, so a place
 the user names is found wherever it is (`app/services/search_bias.py`):
 
 1. The places booked on that day: a circle around where the user sleeps, or
-   else the day's latest stop. It is 20 km wide, grown to take in the day's
+   else where the day's last transit leg arrives, or else its latest stop. It is 20 km wide, grown to take in the day's
    other stops, up to 50 km.
-2. Nothing that day: a 50 km circle around the day before or the day after.
+2. Nothing that day: a 50 km circle around where the day before ended, or
+   else where the day after starts (so the day before a flight home is still
+   at the departure end).
 3. Nothing nearby: one box around the trip's geocoded areas, however wide. A
    trip of Japan then Korea gets a box over both, so Korea isn't buried before
    anything is booked there.
-4. No usable area: a 50 km circle around the device's `lat`/`lng`, if the app
-   sends them.
+4. No usable area: a 50 km circle around the closest booked day of the trip,
+   however far away (the earlier day on a tie).
+5. Nothing booked at all: a 50 km circle around the device's `lat`/`lng`, if
+   the app sends them.
 
 The app should send `lat`/`lng` whenever it has them. With no hint at all,
 Google ranks by where the request comes from, which is this server, not the

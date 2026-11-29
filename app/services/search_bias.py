@@ -14,19 +14,21 @@ The resolver works from the most certain evidence down, and gets wider as the
 evidence gets weaker:
 
 1. **The day itself.** These are the places of the items on the date being
-   planned. Strongest is the stay for that night, then activities, transit
-   departures and arrivals, and a lodging's check-out, then the day's own
-   place. The bias is a circle around where the user sleeps that night (or the
-   day's latest stop), 20 km wide, grown to take in the day's other stops
+   planned. Strongest is the stay for that night, then transit (where the last
+   leg arrives), then activities and a lodging's check-out (the latest), then
+   the day's own place. The bias is a circle around it, 20 km wide, grown to take in the day's other stops
    within 50 km.
 2. **The days either side.** Nothing on the day, but the day before or after
    has something: a 50 km circle there (the day before first, since that's
-   where the user starts from).
+   where the user starts from). An earlier day lends where it ended (its last
+   leg's arrival), a later day where it starts (its first leg's departure).
 3. **The trip's areas.** The viewports of the trip's areas, joined into one
    rectangle, however wide. Areas not geocoded yet, or whose coordinates are
    past Google's 30-day limit, are left out.
-4. **The device.** No usable area: a 50 km circle around where the app says
-   the phone is, if it says.
+4. **The nearest booked day.** No usable area: a 50 km circle on the closest
+   day of the trip that has a place, however far away.
+5. **The device.** Nothing booked at all: a 50 km circle around where the app
+   says the phone is, if it says.
 
 Rule 3 is what keeps a trip of Japan then Korea, with only the Japan half
 booked, from pinning a search for day 8 to Tokyo. The bias is a box over both
@@ -35,8 +37,9 @@ own city.
 """
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -64,7 +67,7 @@ MAX_RADIUS_KM = 50.0
 MAX_RECTANGLE_SPAN_DEGREES = 180.0
 
 # What kind of evidence an anchor is, strongest first.
-_STAY, _VISIT, _DAY_PLACE = 0, 1, 2
+_STAY, _TRANSIT, _VISIT, _DAY_PLACE = 0, 1, 2, 3
 
 
 @dataclass(frozen=True)
@@ -112,12 +115,23 @@ def _on(moment: datetime | None, day: date) -> bool:
     return moment is not None and moment.date() == day
 
 
+def _departure(item: TripItem) -> datetime:
+    """For putting a day's bookings in order. The stored instant when there is
+    one, since separate tickets can leave from different zones."""
+    if item.starts_at_utc is not None:
+        return item.starts_at_utc.astimezone(UTC).replace(tzinfo=None)
+    return item.starts_at
+
+
 def _day_anchors(items: list[TripItem], day: date, day_place: Place | None) -> list[_Anchor]:
+    """The day's places. Transit ones are in travel order: bookings by
+    departure, then each booking's legs as they come. Going by wall time would
+    get that wrong, since a flight can land "before" it took off."""
     anchors: list[tuple[int, datetime, Place | None]] = []
     noon = datetime.combine(day, datetime.min.time()) + timedelta(hours=12)
-    for item in items:
+    for item in sorted(items, key=_departure):
         if item.kind is TripItemKind.LODGING:
-            if item.ends_at is None:
+            if item.ends_at is None:  # the API requires a check-out
                 continue
             if item.starts_at.date() <= day < item.ends_at.date():
                 anchors.append((_STAY, item.starts_at, item.place))
@@ -127,9 +141,9 @@ def _day_anchors(items: list[TripItem], day: date, day_place: Place | None) -> l
             legs: list[TripItem | TripItemTransitSegment] = list(item.transit_segments) or [item]
             for leg in legs:
                 if _on(leg.starts_at, day):
-                    anchors.append((_VISIT, leg.starts_at, leg.place))
+                    anchors.append((_TRANSIT, leg.starts_at, leg.place))
                 if _on(leg.ends_at, day):
-                    anchors.append((_VISIT, leg.ends_at, leg.end_place))
+                    anchors.append((_TRANSIT, leg.ends_at, leg.end_place))
         else:
             last = (item.ends_at or item.starts_at).date()
             if item.starts_at.date() <= day <= last:
@@ -146,11 +160,29 @@ def _day_anchors(items: list[TripItem], day: date, day_place: Place | None) -> l
 
 
 def _main_anchor(anchors: list[_Anchor]) -> _Anchor | None:
-    """Where the user sleeps, else the day's latest stop, else the day's place."""
+    """Where the day ends: where the user sleeps, else where the last leg
+    arrives, else the latest stop, else the day's place."""
     if not anchors:
         return None
     strongest = min(anchor.strength for anchor in anchors)
-    return max((a for a in anchors if a.strength == strongest), key=lambda a: a.at)
+    candidates = [anchor for anchor in anchors if anchor.strength == strongest]
+    if strongest == _TRANSIT:
+        return candidates[-1]
+    return max(candidates, key=lambda a: a.at)
+
+
+def _borrowed_anchor(anchors: list[_Anchor], *, lender: date, on_date: date) -> _Anchor | None:
+    """What an empty day takes from another one. An earlier day lends where it
+    ended. A later day lends where it starts: where its first leg departs from
+    (the day before a flight home the user is still at the departure end), else
+    its earliest stop. A day's own place only counts when nothing is booked."""
+    if lender < on_date:
+        return _main_anchor(anchors)
+    transit = [anchor for anchor in anchors if anchor.strength == _TRANSIT]
+    if transit:
+        return transit[0]
+    booked = [anchor for anchor in anchors if anchor.strength != _DAY_PLACE]
+    return min(booked or anchors, key=lambda a: a.at, default=None)
 
 
 def _day_bias(anchors: list[_Anchor]) -> SearchBias | None:
@@ -165,8 +197,34 @@ def _day_bias(anchors: list[_Anchor]) -> SearchBias | None:
         )
         if apart <= MAX_RADIUS_KM:
             radius_km = max(radius_km, apart)
-    source = "stay" if main.strength == _STAY else "day" if main.strength == _VISIT else "day_place"
+    source = "stay" if main.strength == _STAY else "day_place" if main.strength == _DAY_PLACE else "day"
     return SearchBias(source=source, origin=main.point, radius_m=radius_km * 1000)
+
+
+def _nearest_day_bias(
+    items: list[TripItem],
+    days: dict[date, Place | None],
+    on_date: date,
+    anchors: Callable[[date], list[_Anchor]],
+) -> SearchBias | None:
+    """A 50 km circle on the closest day of the trip that has a place, however
+    far from `on_date`. Ties go to the earlier day, where the user comes from."""
+    candidates: set[date] = set(days)
+    for item in items:
+        candidates.add(item.starts_at.date())
+        if item.ends_at is not None:
+            candidates.add(item.ends_at.date())
+        for leg in item.transit_segments:
+            candidates.add(leg.starts_at.date())
+            if leg.ends_at is not None:
+                candidates.add(leg.ends_at.date())
+    for day in sorted(candidates, key=lambda d: (abs((d - on_date).days), d)):
+        main = _borrowed_anchor(anchors(day), lender=day, on_date=on_date)
+        if main is not None:
+            return SearchBias(
+                source="nearest_day", origin=main.point, radius_m=MAX_RADIUS_KM * 1000
+            )
+    return None
 
 
 def _viewport_corners(viewport: dict[str, Any] | None) -> tuple[LatLng, LatLng] | None:
@@ -256,6 +314,7 @@ def resolve_search_bias(
     if on_date is None and editing is not None:
         on_date = editing.starts_at.date()
 
+    nearest: SearchBias | None = None
     if on_date is not None:
         items = list(
             session.scalars(
@@ -283,15 +342,18 @@ def resolve_search_bias(
         if bias is not None:
             return bias
         for neighbour in (on_date - timedelta(days=1), on_date + timedelta(days=1)):
-            main = _main_anchor(anchors(neighbour))
+            main = _borrowed_anchor(anchors(neighbour), lender=neighbour, on_date=on_date)
             if main is not None:
                 return SearchBias(
                     source="nearby_day", origin=main.point, radius_m=MAX_RADIUS_KM * 1000
                 )
+        nearest = _nearest_day_bias(items, days, on_date, anchors)
 
     area_ids: list[uuid.UUID] = list(trip.area_ids or [])
     by_id = {area.id: area for area in session.scalars(select(Area).where(Area.id.in_(area_ids)))}
     bias = _area_bias([by_id[i] for i in area_ids if i in by_id], now)
+    if bias is None:
+        bias = nearest
     if bias is None and device is not None:
         bias = SearchBias(source="device", origin=device, radius_m=MAX_RADIUS_KM * 1000)
     return bias

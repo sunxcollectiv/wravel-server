@@ -2,6 +2,7 @@
 trip knows, and that it is only ever a bias."""
 
 import json
+import uuid
 from datetime import timedelta
 
 import httpx
@@ -166,6 +167,94 @@ def test_an_empty_day_borrows_from_the_day_before(make_user, make_trip, spot, ad
     assert _circle(search(trip, sun, date="2026-04-11")) == (*ASAKUSA, 50_000)
     # The day after counts too, when there's nothing the day before.
     assert _circle(search(trip, sun, date="2026-04-09")) == (*ASAKUSA, 50_000)
+
+
+def test_days_before_a_flight_are_at_its_departure_end(
+    make_user, make_trip, spot, add_item, search
+):
+    """A later day lends where it starts, an earlier one where it ended."""
+    sun = make_user("sun")
+    trip = make_trip(sun, end_date="2026-04-25")
+    add_item(trip, sun, kind="transit", place_id=spot("Kyoto airport", KYOTO),
+             end_place_id=spot("Seoul airport", SEOUL),
+             starts_at="2026-04-15T09:00:00", ends_at="2026-04-15T11:00:00")
+    _stay(add_item, trip, sun, spot("Seoul hotel", SEOUL), "2026-04-15", "2026-04-17")
+
+    # The day before, and further back, both still in Kyoto.
+    assert _circle(search(trip, sun, date="2026-04-14")) == (*KYOTO, 50_000)
+    assert _circle(search(trip, sun, date="2026-04-11")) == (*KYOTO, 50_000)
+    # On the day and after it, where the user sleeps.
+    assert _circle(search(trip, sun, date="2026-04-15"))[:2] == SEOUL
+    assert _circle(search(trip, sun, date="2026-04-18"))[:2] == SEOUL
+    assert _circle(search(trip, sun, date="2026-04-20"))[:2] == SEOUL
+
+
+def test_a_flight_landing_before_it_left_by_the_clock_keeps_its_direction(
+    client, session, make_user, make_trip, spot, add_item, search
+):
+    """Tokyo 17:00 to Los Angeles lands at 10:00 the same day, by the clock."""
+    sun = make_user("sun")
+    trip = make_trip(sun, end_date="2026-04-25")
+    lax = spot("LAX", (33.94, -118.40))
+    session.get(Place, uuid.UUID(lax)).timezone = "America/Los_Angeles"
+    session.commit()
+    add_item(trip, sun, kind="transit", place_id=spot("Haneda", SHINJUKU), end_place_id=lax,
+             starts_at="2026-04-15T17:00:00", start_timezone="Asia/Tokyo",
+             ends_at="2026-04-15T10:00:00", end_timezone="America/Los_Angeles")
+    # After landing, though earlier by the clock than the departure.
+    add_item(trip, sun, kind="activity", place_id=spot("LA lunch", (34.05, -118.24)),
+             starts_at="2026-04-15T14:00:00")
+
+    assert _circle(search(trip, sun, date="2026-04-14"))[:2] == SHINJUKU
+    assert _circle(search(trip, sun, date="2026-04-15"))[:2] == (33.94, -118.40)
+    assert _circle(search(trip, sun, date="2026-04-16"))[:2] == (33.94, -118.40)
+
+
+def test_connecting_legs_go_first_departure_to_last_arrival(
+    client, session, make_user, make_trip, spot, add_item, search
+):
+    """Bangkok, Vancouver, Newark in a day: Vancouver is the earliest by the
+    clock, and is neither where the day starts nor where it ends."""
+    sun = make_user("sun")
+    trip = make_trip(sun, end_date="2026-04-25")
+    bkk, yvr, ewr = (13.68, 100.75), (49.19, -123.18), (40.69, -74.18)
+    middle = spot("YVR", yvr)
+    add_item(trip, sun, kind="transit", segments=[
+        {"place_id": spot("BKK", bkk), "end_place_id": middle,
+         "starts_at": "2026-04-15T08:25:00", "start_timezone": "Asia/Bangkok",
+         "ends_at": "2026-04-15T07:40:00", "end_timezone": "America/Vancouver"},
+        {"place_id": middle, "end_place_id": spot("EWR", ewr),
+         "starts_at": "2026-04-15T09:45:00", "start_timezone": "America/Vancouver",
+         "ends_at": "2026-04-15T16:49:00", "end_timezone": "America/New_York"},
+    ])
+
+    assert _circle(search(trip, sun, date="2026-04-12"))[:2] == bkk
+    assert _circle(search(trip, sun, date="2026-04-14"))[:2] == bkk
+    assert _circle(search(trip, sun, date="2026-04-15"))[:2] == ewr
+    assert _circle(search(trip, sun, date="2026-04-18"))[:2] == ewr
+
+
+def test_without_areas_the_nearest_booked_day_is_used_however_far(
+    make_user, make_trip, spot, add_item, area, search
+):
+    sun = make_user("sun")
+    trip = make_trip(sun, end_date="2026-04-20")
+    add_item(trip, sun, kind="activity", place_id=spot("Asakusa", ASAKUSA),
+             starts_at="2026-04-10T10:00:00")
+    _stay(add_item, trip, sun, spot("Kyoto inn", KYOTO), "2026-04-16", "2026-04-18")
+
+    near = search(trip, sun, date="2026-04-13")
+    assert near["location_bias"] == {
+        "circle": {"center": {"latitude": ASAKUSA[0], "longitude": ASAKUSA[1]}, "radius": 50_000}
+    }
+    assert _circle(search(trip, sun, date="2026-04-14"))[:2] == KYOTO
+    # Equally far both ways: the earlier day, where the user comes from.
+    assert _circle(search(trip, sun, date="2026-04-13", lat=SEOUL[0], lng=SEOUL[1]))[:2] == ASAKUSA
+    # Located areas still come first, so a second country isn't pinned to the first.
+    located = make_trip(sun, area_ids=[area("Japan", JAPAN_VIEWPORT)])
+    add_item(located, sun, kind="activity", place_id=spot("Asakusa 2", ASAKUSA),
+             starts_at="2026-04-10T10:00:00")
+    assert search(located, sun, date="2026-04-15")["location_bias"] == {"rectangle": JAPAN_VIEWPORT}
 
 
 def test_the_days_own_place_is_used_when_nothing_is_booked(
