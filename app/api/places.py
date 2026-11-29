@@ -118,7 +118,7 @@ def create_place(
     best-effort — if Google can't answer it is left as a bare stub for a later
     refresh, rather than failing the create.
 
-    When the id was picked from `GET /places/{trip_id}/search`,
+    When the id was picked from `GET /places/proximity-search/{trip_id}`,
     send that search's `session_token` too. The Place Details call then ends
     the autocomplete session, so Google bills the search as one session."""
     existing = session.scalar(

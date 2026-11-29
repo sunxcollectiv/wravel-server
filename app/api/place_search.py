@@ -38,7 +38,7 @@ def _prediction(found: dict) -> PlacePrediction:
     )
 
 
-@router.get("/{trip_id}/search", response_model=list[PlacePrediction])
+@router.get("/proximity-search/{trip_id}", response_model=list[PlacePrediction])
 def search_places(
     trip: ViewableTrip,
     user: CurrentUser,

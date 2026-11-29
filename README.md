@@ -454,7 +454,7 @@ uv run python scripts/export_airport_google_ids.py
 ## Place search
 
 The app searches for places through
-`GET /places/{trip_id}/search?q=…&session_token=…`, which calls
+`GET /places/proximity-search/{trip_id}?q=…&session_token=…`, which calls
 Google Places Autocomplete for it. It also takes `date` (the day being
 planned) or `item_id` (the item being edited). The server uses the trip to
 make nearby results rank higher. It only ever biases, never filters, so a place

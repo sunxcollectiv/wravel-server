@@ -78,7 +78,7 @@ def search(client, google_places):
 
     def _search(trip, headers, **params) -> dict:
         response = client.get(
-            f"/places/{trip['id']}/search",
+            f"/places/proximity-search/{trip['id']}",
             params={"q": "ramen", "session_token": "sess-1", **params},
             headers=headers,
         )
@@ -240,7 +240,7 @@ def test_the_device_is_the_last_resort(client, make_user, make_trip, spot, add_i
              starts_at="2026-04-10T10:00:00")
     assert _circle(search(bare, sun, date="2026-04-10", **here))[:2] == ASAKUSA
 
-    url = f"/places/{bare['id']}/search"
+    url = f"/places/proximity-search/{bare['id']}"
     half = {"q": "ramen", "session_token": "s", "lat": SEOUL[0]}
     assert client.get(url, params=half, headers=sun).status_code == 422
 
@@ -328,7 +328,7 @@ def test_predictions_are_returned_in_our_shape(client, make_user, make_trip, goo
         {"placeId": "g-bare", "text": {"text": "Somewhere"}},
     ]
     response = client.get(
-        f"/places/{trip['id']}/search",
+        f"/places/proximity-search/{trip['id']}",
         params={"q": "ichiran", "session_token": "s", "types": ["restaurant"]},
         headers=sun,
     )
@@ -357,7 +357,7 @@ def test_predictions_are_returned_in_our_shape(client, make_user, make_trip, goo
 def test_autocomplete_access_and_validation(client, make_user, make_trip):
     sun, stranger = make_user("sun"), make_user("stranger")
     trip = make_trip(sun)
-    url = f"/places/{trip['id']}/search"
+    url = f"/places/proximity-search/{trip['id']}"
     params = {"q": "ramen", "session_token": "s"}
 
     assert client.get(url, params=params).status_code == 401
@@ -376,7 +376,7 @@ def test_autocomplete_without_a_key_is_503(client, make_user, make_trip):
     trip = make_trip(sun)
     app.dependency_overrides[get_google_places_client] = lambda: GooglePlacesClient(api_key=None)
     response = client.get(
-        f"/places/{trip['id']}/search",
+        f"/places/proximity-search/{trip['id']}",
         params={"q": "ramen", "session_token": "s"},
         headers=sun,
     )

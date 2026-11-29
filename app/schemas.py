@@ -243,7 +243,7 @@ class PlaceCreate(BaseModel):
 
     google_place_id: str = Field(min_length=1, max_length=255)
     # The autocomplete session the id was picked from, if any (see
-    # GET /places/{trip_id}/search). Passed on to Google so the
+    # GET /places/proximity-search/{trip_id}). Passed on to Google so the
     # search and the pick are billed as one session.
     session_token: str | None = Field(default=None, max_length=100)
 
