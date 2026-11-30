@@ -1,6 +1,8 @@
+import logging
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -27,6 +29,9 @@ from app.services.google_places import (
     get_google_places_client,
     place_needs_refresh,
 )
+from app.services.stay_linking import link_stay, linkable_stays
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/places", tags=["places"])
 # Management of the shared place catalogue (browse all, edit a shared record,
@@ -81,6 +86,22 @@ def _commit_unique_place(session: SessionDep) -> None:
             else "A place with this google_place_id already exists"
         )
         raise HTTPException(status.HTTP_409_CONFLICT, detail) from None
+
+
+def _try_link_stay(session: SessionDep, places: GooglePlacesClient, place: Place) -> Place | None:
+    """Best-effort Google link for an imported stay (see stay_linking). Returns
+    the place to show for it, which is another one after a merge, or None when
+    it's gone. A failure leaves it as it was, to be tried again next time."""
+    try:
+        linked, result = link_stay(session, places, place)
+        session.commit()
+    except (GooglePlacesError, IntegrityError) as exc:
+        # IntegrityError: another place took the same Google id meanwhile.
+        session.rollback()
+        log.warning("linking an imported stay failed: %s", exc)
+        return place
+    log.info("imported stay link: %s (%s)", result.linked, result.reason)
+    return linked
 
 
 def _try_enrich(
@@ -144,14 +165,29 @@ def refresh_places(
     failure leaves the cached data), so two clients opening the same trip don't
     double-fetch. `refresh_after_days` overrides the staleness threshold (0 forces
     every id). Returns the current state of every requested-and-known place,
-    keyed by id, for the client to patch its cards by."""
+    keyed by id, for the client to patch its cards by.
+
+    An imported stay with no Google id is looked up here too, once, and linked
+    if its name and address certainly match one Google place. When we already
+    have that Google place, the stay is merged into it: the entry under the
+    requested id is then that other place, with its own `id`."""
     found = session.scalars(select(Place).where(Place.id.in_(payload.place_ids))).all()
-    for place in found:
+    stays = linkable_stays(session, list(found))
+    current: dict[uuid.UUID, Place] = {}
+    for place_id, place in [(place.id, place) for place in found]:
+        if place_id in stays:
+            linked = _try_link_stay(session, places, place)
+            if linked is not None:
+                current[place_id] = linked
+            continue
+        current[place_id] = place
         if place.google_place_id is not None and place_needs_refresh(
             place, after_days=payload.refresh_after_days
         ):
             _try_enrich(session, places, place)
-    return PlacesRefreshResponse(places={place.id: PlaceRead.model_validate(place) for place in found})
+    return PlacesRefreshResponse(
+        places={place_id: PlaceRead.model_validate(place) for place_id, place in current.items()}
+    )
 
 
 @admin_router.get("", response_model=list[PlaceRead], summary="[admin] List places")
@@ -234,9 +270,12 @@ def update_place(
     if "area_id" in changes:
         _check_area(session, changes["area_id"])
     if "google_place_id" in changes and changes["google_place_id"] != place.google_place_id:
-        # The cache belongs to the old place.
+        # The cache belongs to the old place. Unlinking on purpose counts as
+        # looked up, so an imported stay isn't linked straight back.
         place.google_data = None
-        place.google_fetched_at = None
+        place.google_fetched_at = datetime.now(UTC) if changes["google_place_id"] is None else None
+    elif place.google_place_id is None and changes.keys() & {"name", "address"}:
+        place.google_fetched_at = None  # a corrected stay may match now
     for field, value in changes.items():
         setattr(place, field, value)
     _commit_unique_place(session)

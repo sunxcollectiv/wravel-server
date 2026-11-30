@@ -151,12 +151,11 @@ def resolve_place(
 
     if place_id is None:
         # google_place_id stays null — places no longer require a Google id.
-        # TODO(places): a later follow-up (likely async) should try to attach a
-        # google_place_id — or another platform's id (e.g. for China) — to these
-        # resolver-created places by searching that platform for the name/address,
-        # enrich from it, and merge any duplicates the simple match let through.
-        # Keep that out of the request path; this resolver stays a fast local
-        # match-or-create. See places-are-google-backed-stubs (pre-launch TODOs).
+        # A stay gets its Google id later, when a trip it's on is opened (POST
+        # /places/refresh, see stay_linking), which also merges duplicates.
+        # TODO(places): the same for other kinds, and another platform's id
+        # (e.g. for China). Keep it out of the import; this resolver stays a
+        # fast local match-or-create. See places-are-google-backed-stubs (pre-launch TODOs).
         place = Place(
             name=name, address=address, timezone=timezone, created_by_id=created_by_id
         )

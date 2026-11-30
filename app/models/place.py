@@ -57,6 +57,8 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     google_place_id: Mapped[str | None] = mapped_column(String(255), unique=True)
     google_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Set with no google_place_id: Google was asked and had no certain match (or
+    # an admin unlinked it), so it isn't looked up again (see stay_linking).
     google_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(

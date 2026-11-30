@@ -451,6 +451,17 @@ reviewing new matches, regenerate the id list from that database:
 uv run python scripts/export_airport_google_ids.py
 ```
 
+## Linking imported stays
+
+A stay imported from an email or screenshot starts with only the name and
+address the booking printed. When the app opens the trip it calls
+`POST /places/refresh`, which looks the stay up on Google once and links it
+only if exactly one lodging result agrees on **both** name and address
+(`app/services/stay_linking.py`). It then has coordinates, a photo and a
+`google_place_id`. If another place already holds that Google id, the stay is
+merged into it. Anything less certain is left as imported, and isn't searched
+again unless its name or address is edited.
+
 ## Place search
 
 The app searches for places through
