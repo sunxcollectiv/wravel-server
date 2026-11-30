@@ -387,16 +387,20 @@ def test_the_item_being_edited_gives_the_date_but_not_the_place(
     assert _circle(search(trip, sun, item_id=wrong["id"])) == (*ASAKUSA, 20_000)
 
 
-def test_private_items_of_others_are_not_evidence(
-    client, make_user, make_trip, add_member, spot, add_item, search
+@pytest.mark.parametrize("visibility", ["private", "closed"])
+def test_items_whose_place_is_hidden_are_not_evidence(
+    client, make_user, make_trip, add_member, spot, add_item, search, visibility
 ):
     sun, moon = make_user("sun"), make_user("moon")
     trip = make_trip(sun)
     add_member(trip["id"], sun, moon)
-    add_item(trip, sun, kind="activity", place_id=spot("Kyoto", KYOTO), visibility="private",
+    add_item(trip, sun, kind="activity", place_id=spot("Kyoto", KYOTO), visibility=visibility,
              starts_at="2026-04-11T10:00:00")
 
-    assert search(trip, moon, date="2026-04-11")["location_bias"] is None
+    # On the day, beside it, or far from it.
+    for day in ("2026-04-11", "2026-04-12", "2026-04-15"):
+        call = search(trip, moon, date=day)
+        assert call["location_bias"] is None and call["origin"] is None
     assert _circle(search(trip, sun, date="2026-04-11"))[:2] == KYOTO
 
 

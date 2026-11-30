@@ -57,7 +57,7 @@ from app.models import (
 )
 from app.services.airport_linking import distance_km
 from app.services.google_places import area_geo_is_current
-from app.services.item_visibility import visible_items
+from app.services.item_visibility import is_redacted, visible_items
 
 DAY_RADIUS_KM = 20.0
 # Google's ceiling for a circle bias, and how far a day's stops may be from its
@@ -309,8 +309,8 @@ def resolve_search_bias(
     nothing at all is known. `on_date` is the day being planned. `editing` is
     the item being edited: its own date is used when `on_date` isn't given, and
     it never counts as evidence, so search isn't drawn to the place it's
-    replacing. `device` is where the phone is, the last resort. Only items the
-    member can see count (see app.services.item_visibility)."""
+    replacing. `device` is where the phone is, the last resort. Only items whose
+    place the member can see count (see app.services.item_visibility)."""
     if on_date is None and editing is not None:
         on_date = editing.starts_at.date()
 
@@ -319,6 +319,7 @@ def resolve_search_bias(
         items = list(
             session.scalars(
                 visible_items(trip, member).options(
+                    selectinload(TripItem.participants),
                     selectinload(TripItem.place),
                     selectinload(TripItem.end_place),
                     selectinload(TripItem.transit_segments).selectinload(TripItemTransitSegment.place),
@@ -326,6 +327,9 @@ def resolve_search_bias(
                 )
             )
         )
+        # A closed item the member isn't on is listed without its place, and the
+        # distances in the results would give that place away.
+        items = [item for item in items if not is_redacted(item, member.id)]
         if editing is not None:
             items = [item for item in items if item.id != editing.id]
         days = {
