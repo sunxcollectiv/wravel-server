@@ -16,8 +16,8 @@ evidence gets weaker:
 1. **The day itself.** These are the places of the items on the date being
    planned. Strongest is the stay for that night, then transit (where the last
    leg arrives), then activities and a lodging's check-out (the latest), then
-   the day's own place. The bias is a circle around it, 20 km wide, grown to take in the day's other stops
-   within 50 km.
+   the day's own place. The bias is a circle around it, 20 km in radius, grown
+   to take in the day's other stops within 50 km.
 2. **The days either side.** Nothing on the day, but the day before or after
    has something: a 50 km circle there (the day before first, since that's
    where the user starts from). An earlier day lends where it ended (its last

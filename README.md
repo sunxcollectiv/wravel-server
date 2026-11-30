@@ -472,8 +472,8 @@ make nearby results rank higher. It only ever biases, never filters, so a place
 the user names is found wherever it is (`app/services/search_bias.py`):
 
 1. The places booked on that day: a circle around where the user sleeps, or
-   else where the day's last transit leg arrives, or else its latest stop. It is 20 km wide, grown to take in the day's
-   other stops, up to 50 km.
+   else where the day's last transit leg arrives, or else its latest stop. Its
+   radius is 20 km, grown to take in the day's other stops, up to 50 km.
 2. Nothing that day: a 50 km circle around where the day before ended, or
    else where the day after starts (so the day before a flight home is still
    at the departure end).

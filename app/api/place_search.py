@@ -81,8 +81,8 @@ def search_places(
 
     Send the `date` being planned, or the `item_id` being edited, so the server
     can tell where the user is that day. Otherwise it falls back to a box over
-    the trip's areas, then to the device's `lat`/`lng` if sent. Send those
-    whenever the app has them. With no hint at all, Google ranks by where the
+    the trip's areas, then to the closest booked day, then to the device's
+    `lat`/`lng` if sent. Send those whenever the app has them. With no hint at all, Google ranks by where the
     request comes from, which is this server, not the phone. Results are only
     ever *preferred* by location, never filtered, so a place the user names is
     found wherever it is."""
