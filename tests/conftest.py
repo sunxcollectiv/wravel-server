@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 # Settings are read when `app` is imported, and TRIP_INBOXES has no default.
 os.environ["TRIP_INBOXES"] = "trips@wravel.app,trip@wravel.app"
+os.environ["EMAIL_HASH_KEY"] = "test-email-hash-key"
 
 from app.config import get_settings  # noqa: E402
 from app.api.deps import get_now

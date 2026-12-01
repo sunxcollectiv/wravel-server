@@ -4,7 +4,8 @@ here a 7-day trip is $8.00 (800) and a sixth person on it is $1.40 (140)."""
 
 from sqlalchemy import select
 
-from app.models import CreditEntry
+from app.config import get_settings
+from app.models import CreditEntry, User
 from app.services import pricing
 from app.services.pricing import Bracket, Schedule
 from tests.conftest import CUTOFF, FUTURE_TRIP, JAPAN_TRIP, PASSWORD, STARTING_CREDITS
@@ -41,6 +42,38 @@ def test_registering_comes_with_welcome_credits(client, credits_of, session):
     # Spendable like any other credits.
     assert client.post("/trips", json=JAPAN_TRIP, headers=headers).status_code == 201
     assert credits_of(headers)["balance_cents"] == 1200
+
+
+def test_welcome_credits_are_once_per_email_even_after_deletion(client, credits_of, session):
+    def register(email):
+        body = {"email": email, "password": PASSWORD, "display_name": "New"}
+        registered = client.post("/auth/register", json=body)
+        assert registered.status_code == 201, registered.text
+        return {"Authorization": f"Bearer {registered.json()['token']}"}
+
+    first = register("new@example.com")
+    assert credits_of(first)["balance_cents"] == 2000
+    entry = session.scalars(select(CreditEntry)).one()
+    assert "new@example.com" not in entry.external_id
+
+    session.delete(session.scalars(select(User)).one())
+    session.commit()
+    session.expire_all()
+    assert session.scalars(select(CreditEntry)).one().user_id is None
+
+    # The address can be used again, whatever its case, but not for more credits.
+    again = register("NEW@Example.com")
+    assert credits_of(again) == {"balance_cents": 0, "entries": [], "next_cursor": None}
+    assert credits_of(register("other@example.com"))["balance_cents"] == 2000
+
+
+def test_no_welcome_credits_without_the_email_hash_key(client, credits_of, monkeypatch):
+    monkeypatch.setattr(get_settings(), "email_hash_key", None)
+    account = {"email": "new@example.com", "password": PASSWORD, "display_name": "New"}
+    registered = client.post("/auth/register", json=account)
+    assert registered.status_code == 201, registered.text
+    headers = {"Authorization": f"Bearer {registered.json()['token']}"}
+    assert credits_of(headers)["balance_cents"] == 0
 
 
 def test_admin_grants_credits(client, make_user, admin, credits_of):

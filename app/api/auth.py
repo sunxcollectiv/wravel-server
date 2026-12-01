@@ -29,7 +29,8 @@ def _issue_token(session: Session, user: User) -> TokenRead:
 
 @router.post("/register", response_model=TokenRead, status_code=status.HTTP_201_CREATED)
 def register(payload: UserCreate, session: SessionDep) -> TokenRead:
-    """Also puts their welcome credits on their balance, and links the new
+    """Also puts their welcome credits on their balance (once per email, even
+    if an earlier account with it was deleted), and links the new
     account to any trips they were added to by email, so those trips are
     theirs to open straight away."""
     fields = payload.model_dump(exclude={"password"})
@@ -45,7 +46,7 @@ def register(payload: UserCreate, session: SessionDep) -> TokenRead:
     )
     for member in session.scalars(waiting):
         member.user = user
-    credits.grant_welcome(session, user.id)
+    credits.grant_welcome(session, user)
     return _issue_token(session, user)
 
 

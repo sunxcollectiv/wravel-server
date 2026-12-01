@@ -24,6 +24,7 @@ the same balance twice, and no balance can go negative.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -33,11 +34,15 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import CreditEntry, CreditEntryKind, Trip, TripMember, User
+from app.security import email_hash
 from app.services.pricing import Quote, quote, trip_days
 
 if TYPE_CHECKING:
     from app.services.storekit import VerifiedPurchase
+
+logger = logging.getLogger(__name__)
 
 REFUND_GRACE = timedelta(hours=24)
 
@@ -282,10 +287,27 @@ def grant(
     return _append(session, entry, _head(session, user_id))
 
 
-def grant_welcome(session: Session, user_id: uuid.UUID) -> None:
-    """The credits a new account starts with. Call once, when it's created."""
-    if WELCOME_CREDITS_CENTS:
-        grant(session, user_id, WELCOME_CREDITS_CENTS, description="Welcome credits")
+def grant_welcome(session: Session, user: User) -> None:
+    """The credits a new account starts with, once per email ever. The row is
+    marked with a keyed hash of the email, and rows outlive their account, so
+    deleting an account and registering again gives no more. (The hash, not
+    the email: a deleted account's address isn't kept.)"""
+    if not WELCOME_CREDITS_CENTS:
+        return
+    key = get_settings().email_hash_key
+    if not key:
+        logger.error("EMAIL_HASH_KEY is not set: no welcome credits for user %s", user.id)
+        return
+    try:
+        grant(
+            session,
+            user.id,
+            WELCOME_CREDITS_CENTS,
+            description="Welcome credits",
+            external_id=f"welcome:{email_hash(user.email, key)}",
+        )
+    except DuplicateExternalId:
+        logger.info("User %s's email has had its welcome credits before", user.id)
 
 
 class PurchaseForOtherAccount(CreditsError):

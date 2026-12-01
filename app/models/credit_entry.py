@@ -45,7 +45,8 @@ class CreditEntry(UUIDPrimaryKeyMixin, Base):
 
     `seq` is the insertion order, for listing; `created_at` can't do that,
     since rows written in one transaction share a timestamp. `external_id`
-    is for store receipts, so a purchase can't be credited twice.
+    is for store receipts, so a purchase can't be credited twice, and for
+    the email (hashed) behind welcome credits, so they can't be either.
 
     Each user's rows form a chain that carries the running balance, so the
     balance is the newest row's `balance_after_cents` rather than a sum, and
