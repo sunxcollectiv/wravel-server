@@ -41,6 +41,9 @@ if TYPE_CHECKING:
 
 REFUND_GRACE = timedelta(hours=24)
 
+# What every new account starts with; 0 for nothing.
+WELCOME_CREDITS_CENTS = 2000
+
 
 class CreditsError(Exception):
     pass
@@ -277,6 +280,12 @@ def grant(
         external_id=external_id,
     )
     return _append(session, entry, _head(session, user_id))
+
+
+def grant_welcome(session: Session, user_id: uuid.UUID) -> None:
+    """The credits a new account starts with. Call once, when it's created."""
+    if WELCOME_CREDITS_CENTS:
+        grant(session, user_id, WELCOME_CREDITS_CENTS, description="Welcome credits")
 
 
 class PurchaseForOtherAccount(CreditsError):

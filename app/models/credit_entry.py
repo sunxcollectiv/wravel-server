@@ -26,7 +26,7 @@ from app.models.base import UUIDPrimaryKeyMixin, str_enum
 
 
 class CreditEntryKind(StrEnum):
-    GRANT = "grant"  # issued by an admin; the only way in, for now
+    GRANT = "grant"  # issued by an admin, or the welcome credits on registering
     PURCHASE = "purchase"  # bought through the store; external_id is the store's receipt
     TRIP_CHARGE = "trip_charge"  # spent on a trip (negative)
     TRIP_REFUND = "trip_refund"  # part of a charge given back (positive)
@@ -116,7 +116,7 @@ class CreditEntry(UUIDPrimaryKeyMixin, Base):
     previous_balance_cents: Mapped[int | None] = mapped_column(Integer)
     balance_after_cents: Mapped[int] = mapped_column(Integer)
     external_id: Mapped[str | None] = mapped_column(String(255), unique=True)
-    # The trip's title at the time, or an admin's note on a grant.
+    # The trip's title at the time, or the note on a grant.
     description: Mapped[str | None] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

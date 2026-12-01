@@ -19,6 +19,7 @@ from app.api.deps import get_now
 from app.db import get_session
 from app.main import app
 from app.models import User
+from app.services import credits as credits_service
 from app.services import push
 from app.services.credits import grant
 from app.services.apns import ApnsClient, ApnsResponse
@@ -325,24 +326,28 @@ class AuthHeaders(dict[str, str]):
 
 
 # Enough for any trip a test makes (a 7-day trip is $8), granted straight
-# into the ledger; pass credits=0 to get someone who can't afford one.
+# into the ledger in place of the welcome credits; pass credits=0 to get someone who can't afford one.
 STARTING_CREDITS = 100_000
 
 
 @pytest.fixture
-def make_user(client: TestClient, session: Session) -> Callable[..., AuthHeaders]:
-    """Registers a user, with credits to spend, and returns the auth headers
-    for acting as them."""
+def make_user(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., AuthHeaders]:
+    """Registers a user, with exactly `credits` to spend (no welcome credits),
+    and returns the auth headers for acting as them."""
 
     def _make(name: str, *, credits: int = STARTING_CREDITS) -> AuthHeaders:
-        response = client.post(
-            "/auth/register",
-            json={
-                "email": f"{name}@example.com",
-                "password": PASSWORD,
-                "display_name": name.title(),
-            },
-        )
+        with monkeypatch.context() as patch:
+            patch.setattr(credits_service, "WELCOME_CREDITS_CENTS", 0)
+            response = client.post(
+                "/auth/register",
+                json={
+                    "email": f"{name}@example.com",
+                    "password": PASSWORD,
+                    "display_name": name.title(),
+                },
+            )
         assert response.status_code == 201, response.text
         body = response.json()
         headers = AuthHeaders(Authorization=f"Bearer {body['token']}")

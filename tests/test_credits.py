@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.models import CreditEntry
 from app.services import pricing
 from app.services.pricing import Bracket, Schedule
-from tests.conftest import CUTOFF, FUTURE_TRIP, JAPAN_TRIP, STARTING_CREDITS
+from tests.conftest import CUTOFF, FUTURE_TRIP, JAPAN_TRIP, PASSWORD, STARTING_CREDITS
 
 
 
@@ -16,6 +16,31 @@ def _charges(credits_of, headers, kind):
 
 
 # --- where credits come from ---
+
+
+def test_registering_comes_with_welcome_credits(client, credits_of, session):
+    # Straight through the API: make_user leaves the welcome credits out.
+    account = {"email": "new@example.com", "password": PASSWORD, "display_name": "New"}
+    registered = client.post("/auth/register", json=account)
+    assert registered.status_code == 201, registered.text
+    headers = {"Authorization": f"Bearer {registered.json()['token']}"}
+
+    ledger = credits_of(headers)
+    assert ledger["balance_cents"] == 2000
+    assert [(e["kind"], e["amount_cents"], e["title"]) for e in ledger["entries"]] == [
+        ("grant", 2000, "Welcome credits")
+    ]
+
+    # Once only: neither registering again nor logging in adds more.
+    assert client.post("/auth/register", json=account).status_code == 409
+    login = {"email": account["email"], "password": PASSWORD}
+    assert client.post("/auth/login", json=login).status_code == 200
+    assert credits_of(headers)["balance_cents"] == 2000
+    assert len(session.scalars(select(CreditEntry)).all()) == 1
+
+    # Spendable like any other credits.
+    assert client.post("/trips", json=JAPAN_TRIP, headers=headers).status_code == 201
+    assert credits_of(headers)["balance_cents"] == 1200
 
 
 def test_admin_grants_credits(client, make_user, admin, credits_of):
