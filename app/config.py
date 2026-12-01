@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     # when using one (or use a workspace-scoped key and leave it unset).
     anthropic_workspace_id: str | None = None
     access_token_ttl_days: int = 90
+    # Keys the hash that stands in for an email where a record has to
+    # recognise it without keeping it, e.g. after its account is deleted
+    # (security.email_hash). Never change it: emails recorded under the old
+    # key would no longer be recognised. deploy/newenv.sh generates it.
+    email_hash_key: str | None = None
     # Apple Push Notification service, token auth: a .p8 key from the Apple
     # developer account (Keys), its id, and the team id. Give the key either
     # inline (PEM contents; "\n" escapes are fine) or as a path to the file.

@@ -80,6 +80,12 @@ POSTGRES_PORT=4930
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(old POSTGRES_PASSWORD)}"
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}"
 
+# --- Email hash key ------------------------------------------------------------------
+# Generated once and carried over: with a new one, emails recorded by hash
+# (e.g. as having had their welcome credits) would not be recognised.
+EMAIL_HASH_KEY="${EMAIL_HASH_KEY:-$(old EMAIL_HASH_KEY)}"
+EMAIL_HASH_KEY="${EMAIL_HASH_KEY:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}"
+
 # --- Per-environment switches ------------------------------------------------------
 case "$ENV_NAME" in
     # Xcode builds get sandbox push tokens; TestFlight and App Store ones do not.
@@ -177,6 +183,10 @@ umask 077
         echo "# For the API and scripts running from the venv."
         echo "DATABASE_URL=postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$POSTGRES_PORT/$POSTGRES_DB"
     fi
+    echo
+    echo "# --- Email hash key -----------------------------------------------------"
+    echo "# For recognising emails without keeping them. Never change it."
+    line EMAIL_HASH_KEY "$EMAIL_HASH_KEY"
     echo
     echo "# --- Integrations -------------------------------------------------------"
     echo "# Google Maps: place search and Place Details"

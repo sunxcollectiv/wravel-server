@@ -234,9 +234,8 @@ def send_notification(payload: NotificationSend, session: SessionDep) -> Notific
     summary="[admin] Grant credits",
 )
 def grant_credits(payload: CreditGrant, session: SessionDep) -> CreditGrantResult:
-    """Put credits on one person's balance, by id or email. The only way
-    credits come in until store purchases are wired up. An unknown person is
-    a 422; a repeated `external_id` is a 409 and nothing is granted."""
+    """Put credits on one person's balance, by id or email. An unknown
+    person is a 422; a repeated `external_id` is a 409 and nothing is granted."""
     if payload.user_id is not None:
         user = session.get(User, payload.user_id)
         if user is None:
