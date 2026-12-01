@@ -35,7 +35,7 @@ SEARCH_RESULTS = {
 
 def _client(handler) -> UnsplashClient:
     transport = httpx.MockTransport(handler)
-    return UnsplashClient("test-key", http=httpx.Client(transport=transport), app_name="outbound")
+    return UnsplashClient("test-key", http=httpx.Client(transport=transport), app_name="Wravel")
 
 
 # --- the search query built for an area ---
@@ -73,7 +73,7 @@ def test_search_sends_client_id_and_parses_photos():
     assert first.attribution == "Jane Doe"
     # Profile link is UTM-tagged per Unsplash's guidelines.
     assert first.attribution_url == (
-        "https://unsplash.com/@jane?utm_source=outbound&utm_medium=referral"
+        "https://unsplash.com/@jane?utm_source=Wravel&utm_medium=referral"
     )
     assert first.width == 4000 and first.color == "#262626"
 
@@ -113,7 +113,7 @@ def _photo(id_: str, url: str) -> UnsplashPhoto:
         id=id_,
         url=url,
         attribution="Jane Doe",
-        attribution_url="https://unsplash.com/@jane?utm_source=outbound&utm_medium=referral",
+        attribution_url="https://unsplash.com/@jane?utm_source=Wravel&utm_medium=referral",
         download_location=None,
         width=4000,
         height=3000,

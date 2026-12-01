@@ -77,7 +77,7 @@ class UnsplashClient:
         self,
         access_key: str | None,
         http: httpx.Client | None = None,
-        app_name: str = "outbound",
+        app_name: str = "Wravel",
     ) -> None:
         self._access_key = access_key
         self._app_name = app_name
