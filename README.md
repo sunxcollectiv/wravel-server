@@ -451,6 +451,53 @@ reviewing new matches, regenerate the id list from that database:
 uv run python scripts/export_airport_google_ids.py
 ```
 
+## Linking imported stays
+
+A stay imported from an email or screenshot starts with only the name and
+address the booking printed. When the app opens the trip it calls
+`POST /places/refresh`, which looks the stay up on Google once and links it
+only if exactly one lodging result agrees on **both** name and address
+(`app/services/stay_linking.py`). It then has coordinates, a photo and a
+`google_place_id`. If another place already holds that Google id, the stay is
+merged into it. Anything less certain is left as imported, and isn't searched
+again unless its name or address is edited.
+
+## Place search
+
+The app searches for places through
+`GET /places/proximity-search/{trip_id}?q=…&session_token=…`, which calls
+Google Places Autocomplete for it. It also takes `date` (the day being
+planned) or `item_id` (the item being edited). The server uses the trip to
+make nearby results rank higher. It only ever biases, never filters, so a place
+the user names is found wherever it is (`app/services/search_bias.py`):
+
+1. The places booked on that day: a circle around where the user sleeps, or
+   else where the day's last transit leg arrives, or else its latest stop. Its
+   radius is 20 km, grown to take in the day's other stops, up to 50 km.
+2. Nothing that day: a 50 km circle around where the day before ended, or
+   else where the day after starts (so the day before a flight home is still
+   at the departure end).
+3. Nothing nearby: one box around the trip's geocoded areas, however wide. A
+   trip of Japan then Korea gets a box over both, so Korea isn't buried before
+   anything is booked there.
+4. No usable area: a 50 km circle around the closest booked day of the trip,
+   however far away (the earlier day on a tie).
+5. Nothing booked at all: a 50 km circle around the device's `lat`/`lng`, if
+   the app sends them.
+
+The app should send `lat`/`lng` whenever it has them. With no hint at all,
+Google ranks by where the request comes from, which is this server, not the
+phone.
+
+The app picks a result by sending its `google_place_id` and the same
+`session_token` to `POST /places`. Google then bills the search as one session.
+
+Areas get their coordinates from Google through `POST /admin/areas/geocode`.
+It takes batches of `limit` (default 50) and reports how many are
+`remaining`. Run it until that reaches 0, then again before the coordinates
+pass Google's 30-day caching limit. An area that hasn't been geocoded is just
+left out of rule 3.
+
 ## Tests
 
 ```bash

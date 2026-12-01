@@ -1,4 +1,8 @@
+import logging
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -25,6 +29,9 @@ from app.services.google_places import (
     get_google_places_client,
     place_needs_refresh,
 )
+from app.services.stay_linking import link_stay, linkable_stays
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/places", tags=["places"])
 # Management of the shared place catalogue (browse all, edit a shared record,
@@ -51,9 +58,12 @@ def _check_area(session: SessionDep, area_id: uuid.UUID | None) -> None:
         )
 
 
-def _fetch_place(places: GooglePlacesClient, place_id: str) -> dict:
+@contextmanager
+def google_errors() -> Iterator[None]:
+    """Turn a Google Places failure into the HTTP error a client should see:
+    503 when no key is set, 404 for an unknown place, 502 for anything else."""
     try:
-        return places.fetch_place(place_id)
+        yield
     except GooglePlacesNotConfigured:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Google Places is not configured"
@@ -78,13 +88,35 @@ def _commit_unique_place(session: SessionDep) -> None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail) from None
 
 
-def _try_enrich(session: SessionDep, places: GooglePlacesClient, place: Place) -> None:
+def _try_link_stay(session: SessionDep, places: GooglePlacesClient, place: Place) -> Place | None:
+    """Best-effort Google link for an imported stay (see stay_linking). Returns
+    the place to show for it, which is another one after a merge, or None when
+    it's gone. A failure leaves it as it was, to be tried again next time."""
+    try:
+        linked, result = link_stay(session, places, place)
+        session.commit()
+    except (GooglePlacesError, IntegrityError) as exc:
+        # IntegrityError: another place took the same Google id meanwhile.
+        session.rollback()
+        log.warning("linking an imported stay failed: %s", exc)
+        return place
+    log.info("imported stay link: %s (%s)", result.linked, result.reason)
+    return linked
+
+
+def _try_enrich(
+    session: SessionDep,
+    places: GooglePlacesClient,
+    place: Place,
+    *,
+    session_token: str | None = None,
+) -> None:
     """Best-effort enrichment for a freshly created place. A bare stub is an
     acceptable outcome when Google can't answer (unknown id, not configured,
     network), so any failure is swallowed and the place is left to be refreshed
     later rather than failing the create."""
     try:
-        details = places.fetch_place(place.google_place_id)
+        details = places.fetch_place(place.google_place_id, session_token=session_token)
     except GooglePlacesError:
         session.rollback()  # nothing applied yet; just drop the empty transaction
         return
@@ -105,7 +137,11 @@ def create_place(
     same request. Get-or-create on the unique google_place_id: 200 if we already
     have it (returned as-is, no re-fetch), 201 if new. A new place is enriched
     best-effort — if Google can't answer it is left as a bare stub for a later
-    refresh, rather than failing the create."""
+    refresh, rather than failing the create.
+
+    When the id was picked from `GET /places/proximity-search/{trip_id}`,
+    send that search's `session_token` too. The Place Details call then ends
+    the autocomplete session, so Google bills the search as one session."""
     existing = session.scalar(
         select(Place).where(Place.google_place_id == payload.google_place_id)
     )
@@ -116,7 +152,7 @@ def create_place(
     place = Place(google_place_id=payload.google_place_id, created_by_id=user.id)
     session.add(place)
     _commit_unique_place(session)
-    _try_enrich(session, places, place)
+    _try_enrich(session, places, place, session_token=payload.session_token)
     return place
 
 
@@ -129,14 +165,29 @@ def refresh_places(
     failure leaves the cached data), so two clients opening the same trip don't
     double-fetch. `refresh_after_days` overrides the staleness threshold (0 forces
     every id). Returns the current state of every requested-and-known place,
-    keyed by id, for the client to patch its cards by."""
+    keyed by id, for the client to patch its cards by.
+
+    An imported stay with no Google id is looked up here too, once, and linked
+    if its name and address certainly match one Google place. When we already
+    have that Google place, the stay is merged into it: the entry under the
+    requested id is then that other place, with its own `id`."""
     found = session.scalars(select(Place).where(Place.id.in_(payload.place_ids))).all()
-    for place in found:
+    stays = linkable_stays(session, list(found))
+    current: dict[uuid.UUID, Place] = {}
+    for place_id, place in [(place.id, place) for place in found]:
+        if place_id in stays:
+            linked = _try_link_stay(session, places, place)
+            if linked is not None:
+                current[place_id] = linked
+            continue
+        current[place_id] = place
         if place.google_place_id is not None and place_needs_refresh(
             place, after_days=payload.refresh_after_days
         ):
             _try_enrich(session, places, place)
-    return PlacesRefreshResponse(places={place.id: PlaceRead.model_validate(place) for place in found})
+    return PlacesRefreshResponse(
+        places={place_id: PlaceRead.model_validate(place) for place_id, place in current.items()}
+    )
 
 
 @admin_router.get("", response_model=list[PlaceRead], summary="[admin] List places")
@@ -219,9 +270,12 @@ def update_place(
     if "area_id" in changes:
         _check_area(session, changes["area_id"])
     if "google_place_id" in changes and changes["google_place_id"] != place.google_place_id:
-        # The cache belongs to the old place.
+        # The cache belongs to the old place. Unlinking on purpose counts as
+        # looked up, so an imported stay isn't linked straight back.
         place.google_data = None
-        place.google_fetched_at = None
+        place.google_fetched_at = datetime.now(UTC) if changes["google_place_id"] is None else None
+    elif place.google_place_id is None and changes.keys() & {"name", "address"}:
+        place.google_fetched_at = None  # a corrected stay may match now
     for field, value in changes.items():
         setattr(place, field, value)
     _commit_unique_place(session)
@@ -241,7 +295,8 @@ def refresh_place_from_google(
     place = _get_place(session, place_id)
     if place.google_place_id is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Place is not linked to a Google place")
-    details = _fetch_place(places, place.google_place_id)
+    with google_errors():
+        details = places.fetch_place(place.google_place_id)
     apply_google_place(place, details)
     apply_area_from_google(session, place, details)
     session.commit()

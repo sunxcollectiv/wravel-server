@@ -1,20 +1,31 @@
 import uuid
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import ColumnElement, case, func, select
+from sqlalchemy import ColumnElement, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, Now, SessionDep
+from app.api.places import PlacesDep
+from app.config import get_settings
 from app.models import Area
 from app.schemas import (
     AdminAreaPage,
     AreaCreate,
     AreaDetailRead,
+    AreaGeocodeRequest,
+    AreaGeocodeResponse,
     AreaPhotosRefreshRequest,
     AreaPhotosRefreshResponse,
     AreaRead,
     AreaUpdate,
+)
+from app.services.google_places import (
+    GooglePlacesError,
+    GooglePlacesNotConfigured,
+    apply_area_geo,
+    area_geocode_query,
 )
 from app.services.unsplash import (
     UnsplashClient,
@@ -204,6 +215,58 @@ def refresh_area_photos(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Unsplash is not configured"
         ) from None
     return AreaPhotosRefreshResponse(areas={area.id: area for area in areas})
+
+
+@admin_router.post(
+    "/geocode", response_model=AreaGeocodeResponse, summary="[admin] Geocode areas"
+)
+def geocode_areas(
+    payload: AreaGeocodeRequest, session: SessionDep, places: PlacesDep, now: Now
+) -> AreaGeocodeResponse:
+    """Look up where areas are on Google (center, viewport, place id), so place
+    search can prefer results inside a trip's areas. Without `area_ids` it
+    takes the next `limit` areas that were never looked up or are due a refresh
+    (Google's 30-day caching limit), so it can be run until `remaining` is 0
+    and then on a schedule. A name Google doesn't know is stamped anyway and
+    counted in `not_found`. A failed request leaves the area as it was, counts
+    it in `failed`, and moves on."""
+    due = or_(Area.geo_fetched_at.is_(None), Area.geo_fetched_at < _geo_cutoff(now))
+    query = select(Area).options(selectinload(Area.parent))
+    if payload.area_ids is not None:
+        query = query.where(Area.id.in_(payload.area_ids))
+        if not payload.force:
+            query = query.where(due)
+    else:
+        query = query.where(due).order_by(Area.geo_fetched_at.nulls_first(), Area.id)
+        query = query.limit(payload.limit)
+
+    geocoded = not_found = failed = 0
+    for area in session.scalars(query).all():
+        try:
+            found = places.geocode(area_geocode_query(area))
+        except GooglePlacesNotConfigured:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Google Places is not configured"
+            ) from None
+        except GooglePlacesError:
+            failed += 1
+            continue
+        apply_area_geo(area, found, now=now)
+        session.commit()
+        if found is None:
+            not_found += 1
+        else:
+            geocoded += 1
+    remaining = session.scalar(select(func.count()).select_from(Area).where(due)) or 0
+    return AreaGeocodeResponse(
+        geocoded=geocoded, not_found=not_found, failed=failed, remaining=remaining
+    )
+
+
+def _geo_cutoff(now: datetime) -> datetime:
+    """Geocoded before this, an area is due a refresh: the same threshold as a
+    Place's cache, kept under Google's 30-day limit."""
+    return now - timedelta(days=get_settings().google_cache_refresh_days)
 
 
 @router.get("/{area_id}", response_model=AreaDetailRead)

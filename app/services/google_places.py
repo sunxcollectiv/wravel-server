@@ -32,6 +32,20 @@ FIELD_MASK = (
 # Details response.
 TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 SEARCH_FIELD_MASK = ",".join(f"places.{field}" for field in FIELD_MASK.split(","))
+# Finding where an area is needs only its id, center and viewport.
+GEOCODE_FIELD_MASK = "places.id,places.location,places.viewport"
+
+# Autocomplete (New). Predictions carry only ids and display text; the place
+# itself is fetched with Place Details once the user picks one. Both calls share
+# a sessionToken, so Google bills the keystrokes and the pick as one session.
+AUTOCOMPLETE_URL = "https://places.googleapis.com/v1/places:autocomplete"
+AUTOCOMPLETE_FIELD_MASK = (
+    "suggestions.placePrediction.placeId,"
+    "suggestions.placePrediction.structuredFormat,"
+    "suggestions.placePrediction.text,"
+    "suggestions.placePrediction.types,"
+    "suggestions.placePrediction.distanceMeters"
+)
 
 # Google place types that we store as one category. Google tells a commercial
 # airport apart as "airport" or "international_airport"; to us both are just an
@@ -64,12 +78,15 @@ class GooglePlacesClient:
         self._api_key = api_key
         self._http = http or httpx.Client(timeout=10)
 
-    def fetch_place(self, place_id: str) -> dict[str, Any]:
+    def fetch_place(self, place_id: str, *, session_token: str | None = None) -> dict[str, Any]:
+        """Place Details. Pass the autocomplete `session_token` when this is the
+        pick that ends a search, so the session is billed as one."""
         if not self._api_key:
             raise GooglePlacesNotConfigured("GOOGLE_MAPS_API_KEY is not set")
         try:
             response = self._http.get(
                 PLACE_DETAILS_URL.format(place_id=place_id),
+                params={"sessionToken": session_token} if session_token else None,
                 headers={"X-Goog-Api-Key": self._api_key, "X-Goog-FieldMask": FIELD_MASK},
             )
         except httpx.HTTPError as exc:
@@ -122,6 +139,67 @@ class GooglePlacesClient:
             raise GooglePlacesError(f"Google Places returned {response.status_code}")
         return response.json().get("places") or []
 
+    def geocode(self, query: str) -> dict[str, Any] | None:
+        """The best match for a place name ("Kyoto, Japan"), with just its
+        `id`, `location` and `viewport`; None when Google finds nothing."""
+        if not self._api_key:
+            raise GooglePlacesNotConfigured("GOOGLE_MAPS_API_KEY is not set")
+        try:
+            response = self._http.post(
+                TEXT_SEARCH_URL,
+                json={"textQuery": query, "pageSize": 1, "languageCode": "en"},
+                headers={"X-Goog-Api-Key": self._api_key, "X-Goog-FieldMask": GEOCODE_FIELD_MASK},
+            )
+        except httpx.HTTPError as exc:
+            raise GooglePlacesError(f"Google Places request failed: {exc}") from exc
+        if response.status_code != 200:
+            raise GooglePlacesError(f"Google Places returned {response.status_code}")
+        found = response.json().get("places") or []
+        return found[0] if found else None
+
+    def autocomplete(
+        self,
+        text: str,
+        *,
+        location_bias: dict[str, Any] | None = None,
+        origin: dict[str, float] | None = None,
+        session_token: str | None = None,
+        included_primary_types: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Place predictions for what the user has typed so far, best first:
+        each is Google's `placePrediction` (placeId, text, structuredFormat,
+        types, distanceMeters). `location_bias` is Google's circle or
+        rectangle shape. It is a preference, never a filter: this client sends
+        no locationRestriction or includedRegionCodes, so a place the user
+        names outright is still found wherever it is. `origin` makes Google
+        report each prediction's distanceMeters from it."""
+        if not self._api_key:
+            raise GooglePlacesNotConfigured("GOOGLE_MAPS_API_KEY is not set")
+        body: dict[str, Any] = {"input": text, "languageCode": "en"}
+        if location_bias:
+            body["locationBias"] = location_bias
+        if origin:
+            body["origin"] = origin
+        if session_token:
+            body["sessionToken"] = session_token
+        if included_primary_types:
+            body["includedPrimaryTypes"] = included_primary_types
+        try:
+            response = self._http.post(
+                AUTOCOMPLETE_URL,
+                json=body,
+                headers={
+                    "X-Goog-Api-Key": self._api_key,
+                    "X-Goog-FieldMask": AUTOCOMPLETE_FIELD_MASK,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise GooglePlacesError(f"Google Places request failed: {exc}") from exc
+        if response.status_code != 200:
+            raise GooglePlacesError(f"Google Places returned {response.status_code}")
+        suggestions = response.json().get("suggestions") or []
+        return [s["placePrediction"] for s in suggestions if s.get("placePrediction")]
+
 
 def get_google_places_client() -> GooglePlacesClient:
     return GooglePlacesClient(get_settings().google_maps_api_key)
@@ -141,6 +219,32 @@ def place_needs_refresh(
     if place.google_data is None or place.google_fetched_at is None:
         return True
     return place.google_fetched_at < _refresh_cutoff(now, after_days)
+
+
+def area_geo_is_current(area: Area, *, now: datetime | None = None) -> bool:
+    """Whether the area's coordinates may still be used: fetched within Google's
+    30-day caching limit."""
+    if area.geo_fetched_at is None:
+        return False
+    max_age = timedelta(days=get_settings().google_photo_max_age_days)
+    return area.geo_fetched_at >= (now or datetime.now(UTC)) - max_age
+
+
+def area_geocode_query(area: Area) -> str:
+    """What to ask Google for an area: its name, with its parent's to tell
+    apart same-named places ("Cambridge, United Kingdom")."""
+    return f"{area.name}, {area.parent.name}" if area.parent is not None else area.name
+
+
+def apply_area_geo(area: Area, found: dict[str, Any] | None, *, now: datetime) -> None:
+    """Store a geocode answer on the area. A miss clears the coordinates but is
+    still stamped, so the area isn't asked about again until it's due."""
+    location = (found or {}).get("location") or {}
+    area.latitude = location.get("latitude")
+    area.longitude = location.get("longitude")
+    area.viewport = (found or {}).get("viewport")
+    area.google_place_id = (found or {}).get("id")
+    area.geo_fetched_at = now
 
 
 def simplify_category(primary_type: str | None) -> str | None:
