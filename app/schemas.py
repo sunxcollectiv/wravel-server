@@ -72,6 +72,56 @@ class UserRead(ReadModel):
     created_at: datetime
 
 
+class AccountDeletionRequest(BaseModel):
+    # Checked again before anything is deleted. No minimum: a wrong guess is a 401.
+    password: str = Field(max_length=128)
+
+
+class TripRef(ReadModel):
+    """A trip named in passing: enough to show and link to it."""
+
+    id: uuid.UUID
+    title: str
+    start_date: date
+    end_date: date
+
+
+class BlockingTrip(TripRef):
+    """A trip the account owns that someone else with an account is on. Before
+    the account can go, it has to be handed to one of them (POST
+    /trips/{id}/owner), they have to be taken off it, or it has to be deleted.
+    `reason` is a code for clients to branch on (only "registered_members" so
+    far), `message` says the same for a person, and `registered_members` are
+    who's in the way, which is also who it can be handed to: organizers first,
+    then in roster order."""
+
+    reason: Literal["registered_members"]
+    message: str
+    registered_members: list["TripMemberRead"]
+
+
+class DeletedTrip(TripRef):
+    """An owned trip that goes with the account. `guests` are the others on it
+    (none with an account), who lose the plan with it."""
+
+    guests: list["TripMemberRead"]
+
+
+class AccountDeletionEligibility(ReadModel):
+    """What deleting the account would do, for the confirmation screen."""
+
+    # False while any trip is blocking.
+    can_delete: bool
+    # Forfeited: credits aren't cashed out (store refunds go through Apple).
+    credits_balance_cents: int
+    blocking_trips: list[BlockingTrip]
+    # Owned trips with nobody else on them, or only guests without an account.
+    trips_to_delete: list[DeletedTrip]
+    # Trips they're on but don't own: they stay on as a guest without an
+    # account (the email and any name the organizer gave them).
+    trips_as_guest: list[TripRef]
+
+
 class AdminUserPage(BaseModel):
     """A page of users for the admin dashboard, newest first, plus the total
     across all pages for the pager."""
@@ -379,6 +429,11 @@ class TripMemberRead(ReadModel):
     user: UserRead | None
     role: TripRole
     created_at: datetime
+
+
+class OwnershipTransfer(BaseModel):
+    # A member of the trip with an account.
+    member_id: uuid.UUID
 
 
 class TripCreate(BaseModel):
@@ -1064,15 +1119,6 @@ class TripQuote(BaseModel):
         return self.extra_members * self.days
 
 
-class CreditTripRef(ReadModel):
-    """The trip a ledger row is about, as it is now."""
-
-    id: uuid.UUID
-    title: str
-    start_date: date
-    end_date: date
-
-
 class CreditPartyRead(ReadModel):
     """Someone else's side of a ledger row (or the reader's own: compare ids)."""
 
@@ -1091,7 +1137,7 @@ class CreditEntryRead(ReadModel):
     trip_id: uuid.UUID | None
     # The trip as it is now, for linking to it: null once it's deleted or
     # the reader is no longer on it (`title` still says what it was).
-    trip: CreditTripRef | None
+    trip: TripRef | None
     # On a refund: the charge it gives back, and who paid that charge. Refunds
     # all go to the trip's owner, so it may have been someone else's payment.
     refund_of_id: uuid.UUID | None

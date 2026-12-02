@@ -110,6 +110,13 @@ def _muted_in_app(session: Session, user: User) -> list[NotificationCategory]:
 # --- writing ---
 
 
+def and_list(labels: list[str]) -> str:
+    """"a", "a and b", "a, b and c": for naming things in a sentence."""
+    if len(labels) == 1:
+        return labels[0]
+    return f"{', '.join(labels[:-1])} and {labels[-1]}"
+
+
 def notify(
     session: Session,
     *,

@@ -1,11 +1,16 @@
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, Now, SessionDep
 from app.models import User
-from app.schemas import UserRead, UserUpdate
+from app.schemas import AccountDeletionEligibility, AccountDeletionRequest, UserRead, UserUpdate
+from app.security import verify_password
+from app.services import account_deletion
+from app.services.account_deletion import AccountDeletionBlocked
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -26,6 +31,44 @@ def update_me(payload: UserUpdate, user: CurrentUser, session: SessionDep) -> Us
         setattr(user, field, value)
     session.commit()
     return user
+
+
+def delete_account(session: Session, user: User, now: datetime) -> None:
+    """Delete the account and commit, or 409 with the trips still in the way,
+    in the shape GET /users/me/deletion-eligibility returns. Shared with the
+    admin delete."""
+    try:
+        account_deletion.delete_account(session, user, now=now)
+    except AccountDeletionBlocked as exc:
+        eligibility = AccountDeletionEligibility.model_validate(exc.plan)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"message": str(exc), **eligibility.model_dump(mode="json")},
+        ) from None
+    session.commit()
+
+
+@router.get("/me/deletion-eligibility", response_model=AccountDeletionEligibility)
+def read_deletion_eligibility(user: CurrentUser, session: SessionDep) -> AccountDeletionEligibility:
+    """What deleting the account would do, for the confirmation screen: the
+    credits forfeited; the owned trips blocking it, each with why and who
+    could take it (`can_delete` is false while there are any); the owned
+    trips that go with it, with any guests without an account who lose them;
+    and the trips they'd stay on as a guest."""
+    return AccountDeletionEligibility.model_validate(account_deletion.preview(session, user))
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_me(
+    payload: AccountDeletionRequest, user: CurrentUser, session: SessionDep, now: Now
+) -> None:
+    """Delete the signed-in account, now and for good, after checking its
+    password. 409 while it owns a trip someone else with an account is on;
+    the body lists them as GET /users/me/deletion-eligibility does. Every
+    device is signed out."""
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect password")
+    delete_account(session, user, now)
 
 
 @router.get("", response_model=list[UserRead])

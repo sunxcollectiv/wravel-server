@@ -69,8 +69,9 @@ class EmailReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=EmailReceiptStatus.PENDING,
     )
     # The account this email belongs to (the matched sender); null when ignored.
+    # Deleting the account deletes its emails.
     user_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), index=True
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     # The trip this email was imported into (set when status reaches `processed`);
     # null until then. The link from a received email to what it produced.

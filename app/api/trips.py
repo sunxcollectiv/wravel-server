@@ -29,6 +29,7 @@ from app.models import (
 )
 from app.schemas import (
     Itinerary,
+    OwnershipTransfer,
     TripCreate,
     TripDayRead,
     TripDayUpdate,
@@ -48,6 +49,7 @@ from app.services.trip_days import sync_trip_days
 from app.services.trip_groups import group_links, my_cluster, split_primary
 from app.services.trip_notifications import (
     TripSnapshot,
+    notify_ownership_transferred,
     notify_trip_extended,
     notify_trip_updated,
 )
@@ -78,6 +80,13 @@ def _remove_member(session: SessionDep, trip: Trip, member: TripMember) -> None:
     for row in session.scalars(answers.options(selectinload(TripItemParticipant.item))):
         row.item.participants.remove(row)  # delete-orphan
     trip.members.remove(member)  # delete-orphan
+
+
+def _member_or_404(trip: Trip, member_id: uuid.UUID) -> TripMember:
+    member = next((m for m in trip.members if m.id == member_id), None)
+    if member is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
+    return member
 
 
 def _new_member(session: SessionDep, trip: Trip, entry: TripMemberCreate) -> TripMember:
@@ -507,9 +516,7 @@ def update_member(
     """Organizers rename or re-role one person without sending the whole
     roster. Once they have an account, its own name is the one shown; a
     name set here is kept underneath. The owner is always an organizer."""
-    member = next((m for m in trip.members if m.id == member_id), None)
-    if member is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
+    member = _member_or_404(trip, member_id)
     changes = payload.model_dump(exclude_unset=True)
     if "role" in changes:
         if changes["role"] is None:
@@ -524,6 +531,30 @@ def update_member(
     return member
 
 
+@router.post("/{trip_id}/owner", response_model=TripRead)
+def transfer_ownership(
+    payload: OwnershipTransfer, trip: OwnedTrip, user: CurrentUser, session: SessionDep
+) -> Trip:
+    """Hand the trip to another member with an account. Owner only. They're
+    made an organizer if they weren't one; the old owner stays on as an
+    organizer. No credits move: what was paid stays on the payers' ledgers,
+    and refunds from here on go to the new owner."""
+    member = _member_or_404(trip, payload.member_id)
+    if member.user is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Only someone with an account can own the trip"
+        )
+    if member.user_id == trip.owner_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "They already own the trip")
+    member.role = TripRole.ORGANIZER
+    trip.owner_id = member.user_id
+    notify_ownership_transferred(session, trip, user, member.user)
+    session.commit()
+    session.refresh(trip)
+    attach_areas(session, [trip])
+    return trip
+
+
 @router.delete("/{trip_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_member(
     member_id: uuid.UUID, trip: ViewableTrip, user: CurrentUser, session: SessionDep, now: Now
@@ -533,9 +564,7 @@ def remove_member(
     Their personal items and RSVPs go with them; group items they posted
     stay. If they were a paid-for extra, that goes back to the trip's owner
     while the trip is more than a day from starting."""
-    member = next((m for m in trip.members if m.id == member_id), None)
-    if member is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
+    member = _member_or_404(trip, member_id)
     if member.user_id != user.id and not is_organizer(session, trip, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only organizers can remove others")
     if member.user_id == trip.owner_id:
