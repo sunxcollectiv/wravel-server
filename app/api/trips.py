@@ -22,6 +22,7 @@ from app.models import (
     Trip,
     TripDay,
     TripGroup,
+    TripItemParticipant,
     TripMember,
     TripRole,
     User,
@@ -40,7 +41,7 @@ from app.schemas import (
     TripRead,
     TripUpdate,
 )
-from app.services import credits, pricing, trip_members
+from app.services import credits, pricing
 from app.services.credits import InsufficientCredits, PriceChanged, Settlement
 from app.services.item_visibility import visible_items_for
 from app.services.itinerary import build_itinerary
@@ -69,6 +70,16 @@ def _clean_area_ids(session: SessionDep, area_ids: list[uuid.UUID]) -> list[uuid
     if missing:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Area(s) not found: {', '.join(missing)}")
     return unique
+
+
+def _remove_member(session: SessionDep, trip: Trip, member: TripMember) -> None:
+    """They come off every item they were a participant on. Items they added
+    stay. The FK would cascade the rows, but removing them through each item
+    keeps any item already loaded in the session in step."""
+    answers = select(TripItemParticipant).where(TripItemParticipant.member_id == member.id)
+    for row in session.scalars(answers.options(selectinload(TripItemParticipant.item))):
+        row.item.participants.remove(row)  # delete-orphan
+    trip.members.remove(member)  # delete-orphan
 
 
 def _new_member(session: SessionDep, trip: Trip, entry: TripMemberCreate) -> TripMember:
@@ -105,7 +116,7 @@ def _set_members(
         listed = {entry.email for entry in entries}
         for member in list(trip.members):
             if member.email not in listed and member.user_id != trip.owner_id:
-                trip_members.remove_member(session, trip, member)
+                _remove_member(session, trip, member)
 
 
 def attach_areas(session: SessionDep, trips: list[Trip]) -> None:
@@ -558,6 +569,6 @@ def remove_member(
     if member.user_id == trip.owner_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "The owner can't be removed from their trip")
     with session.begin_nested():
-        trip_members.remove_member(session, trip, member)
+        _remove_member(session, trip, member)
         _settle(session, trip, user, now, None)
     session.commit()

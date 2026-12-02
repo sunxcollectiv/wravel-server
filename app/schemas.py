@@ -115,8 +115,9 @@ class AccountDeletionEligibility(BaseModel):
     blocking_trips: list[BlockingTrip]
     # Owned trips with nobody else on them, or only guests without an account.
     trips_to_delete: list[DeletedTrip]
-    # Trips they're on but don't own: they're taken off them.
-    trips_to_leave: list[DeletionTripRef]
+    # Trips they're on but don't own: they stay on as a guest without an
+    # account (the email and any name the organizer gave them).
+    trips_as_guest: list[DeletionTripRef]
 
 
 class AdminUserPage(BaseModel):

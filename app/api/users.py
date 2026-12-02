@@ -57,7 +57,7 @@ def deletion_preview(plan: DeletionPlan) -> AccountDeletionEligibility:
             for b in plan.blocking
         ],
         trips_to_delete=[DeletedTrip(**_trip_ref(d.trip), guests=d.guests) for d in plan.to_delete],
-        trips_to_leave=[DeletionTripRef.model_validate(t) for t in plan.to_leave],
+        trips_as_guest=[DeletionTripRef.model_validate(t) for t in plan.as_guest],
     )
 
 
@@ -75,7 +75,7 @@ def read_deletion_eligibility(user: CurrentUser, session: SessionDep) -> Account
     credits forfeited; the owned trips blocking it, each with why and who
     could take it (`can_delete` is false while there are any); the owned
     trips that go with it, with any guests without an account who lose them;
-    and the trips they'd be taken off."""
+    and the trips they'd stay on as a guest."""
     return deletion_preview(account_deletion.preview(session, user))
 
 

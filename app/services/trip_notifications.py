@@ -162,10 +162,10 @@ def notify_ownership_transferred(session: Session, trip: Trip, actor: User, to: 
     )
 
 
-def notify_member_left(session: Session, trip: Trip, leaver: User) -> int:
-    """Tell the trip's organizers that someone left it because they deleted
-    their account. Call after they're off the roster. The text is a snapshot,
-    so their name survives the account; the actor link doesn't."""
+def notify_member_became_guest(session: Session, trip: Trip, leaver: User) -> int:
+    """Tell the trip's organizers that someone deleted their account and is
+    on the trip as a guest now. Call after unlinking them. The text is a
+    snapshot, so their name survives the account; the actor link doesn't."""
     organizers = [
         m.user_id for m in trip.members if m.role is TripRole.ORGANIZER and m.user_id is not None
     ]
@@ -173,9 +173,9 @@ def notify_member_left(session: Session, trip: Trip, leaver: User) -> int:
         session,
         user_ids=organizers,
         category=NotificationCategory.TRIP_ACTIVITY,
-        type="trip.member_left",
+        type="trip.member_became_guest",
         title=trip.title,
-        body=f"{leaver.display_name} left the trip",
+        body=f"{leaver.display_name} deleted their account and is a guest on the trip now",
         actor_id=leaver.id,
         trip_id=trip.id,
     )

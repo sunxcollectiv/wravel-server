@@ -7,7 +7,7 @@ from itertools import combinations
 from sqlalchemy import select
 
 from app.models import CreditEntry, EmailReceipt, EmailReceiptStatus, Trip
-from tests.conftest import CUTOFF, FUTURE_TRIP, PASSWORD, STARTING_CREDITS
+from tests.conftest import FUTURE_TRIP, PASSWORD, STARTING_CREDITS
 
 
 def _delete(client, headers, password=PASSWORD):
@@ -57,7 +57,7 @@ def test_preview_sorts_trips_by_what_happens_to_them(client, make_user, make_tri
     assert set(deleted) == {solo["id"], with_guest["id"]}
     assert deleted[solo["id"]]["guests"] == []
     assert [g["email"] for g in deleted[with_guest["id"]]["guests"]] == ["grandma@example.com"]
-    assert [t["id"] for t in preview["trips_to_leave"]] == [theirs["id"]]
+    assert [t["id"] for t in preview["trips_as_guest"]] == [theirs["id"]]
 
     # Refused while it blocks, and nothing changes.
     refused = _delete(client, sun)
@@ -135,36 +135,60 @@ def test_transferring_ownership(client, make_user, make_trip):
     assert leave.status_code == 204
 
 
-def test_leaving_after_the_cutoff_refunds_nothing(
-    client, make_user, make_trip, credits_of, clock
-):
-    sun, amy = make_user("sun"), make_user("amy")
-    five = [{"email": f"p{i}@example.com"} for i in range(4)] + [{"email": amy.email}]
-    early = make_trip(sun, **FUTURE_TRIP, members=five)
-    late = make_trip(sun, **{**FUTURE_TRIP, "title": "Late"}, members=five)
-    # Sun pays for the sixth person on each: Amy.
-    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 2 * 940
+def test_they_stay_on_other_trips_as_a_guest(client, make_user, make_trip, credits_of):
+    sun, amy, bob = make_user("sun"), make_user("amy"), make_user("bob")
+    five = [{"email": f"p{i}@example.com"} for i in range(3)]
+    trip = make_trip(
+        sun,
+        **FUTURE_TRIP,
+        members=[*five, {"email": amy.email, "name": "Aunt A"}, {"email": bob.email}],
+    )
+    url = f"/trips/{trip['id']}"
+    # Sun pays for the sixth person: Amy and Bob are both on it.
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 940
+    before = {m["email"]: m for m in trip["members"]}
+    dinner = client.post(
+        f"{url}/items",
+        json={
+            "kind": "activity",
+            "title": "Dinner",
+            "starts_at": "2026-12-02T19:00:00",
+            "participants": [{"member_id": before[e]["id"]} for e in (amy.email, bob.email)],
+        },
+        headers=sun,
+    ).json()
+    rsvp = client.put(
+        f"{url}/items/{dinner['id']}/rsvp", json={"status": "going"}, headers=amy
+    )
+    assert rsvp.status_code == 200, rsvp.text
 
-    clock.now = CUTOFF  # the window has closed for both
     assert _delete(client, amy).status_code == 204
+    assert _delete(client, bob).status_code == 204
 
-    # Off both rosters, but past the cutoff nothing comes back.
-    for trip in (early, late):
-        roster = client.get(f"/trips/{trip['id']}/members", headers=sun).json()
-        assert amy.email not in {m["email"] for m in roster}
-    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 2 * 940
+    # Same rows, unlinked: what the organizer entered and nothing from the account.
+    after = {m["email"]: m for m in client.get(f"{url}/members", headers=sun).json()}
+    assert after[amy.email]["id"] == before[amy.email]["id"]
+    assert (after[amy.email]["user"], after[amy.email]["display_name"]) == (None, "Aunt A")
+    assert (after[bob.email]["user"], after[bob.email]["display_name"]) == (None, None)
+    # Still on the dinner, answer kept; still counted, so nothing comes back.
+    item = client.get(f"{url}/items/{dinner['id']}", headers=sun).json()
+    assert {p["member"]["email"]: p["status"] for p in item["participants"]} == {
+        amy.email: "going",
+        bob.email: None,
+    }
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 940
+
+    # Registering again with the address links the same row back up.
+    again = client.post(
+        "/auth/register",
+        json={"email": amy.email, "password": PASSWORD, "display_name": "Amy"},
+    )
+    assert again.status_code == 201, again.text
+    headers = {"Authorization": f"Bearer {again.json()['token']}"}
+    assert [t["id"] for t in client.get("/trips", headers=headers).json()] == [trip["id"]]
 
 
-def test_leaving_before_the_cutoff_refunds_the_owner(client, make_user, make_trip, credits_of):
-    sun, amy = make_user("sun"), make_user("amy")
-    five = [{"email": f"p{i}@example.com"} for i in range(4)] + [{"email": amy.email}]
-    make_trip(sun, **FUTURE_TRIP, members=five)
-
-    assert _delete(client, amy).status_code == 204
-    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
-
-
-def test_organizers_hear_that_someone_left(client, make_user, make_trip):
+def test_organizers_hear_that_someone_became_a_guest(client, make_user, make_trip):
     sun, sean, amy = make_user("sun"), make_user("sean"), make_user("amy")
     make_trip(
         sun,
@@ -177,9 +201,9 @@ def test_organizers_hear_that_someone_left(client, make_user, make_trip):
 
     [sun_note] = _inbox(client, sun)
     assert (sun_note["type"], sun_note["title"], sun_note["body"]) == (
-        "trip.member_left",
+        "trip.member_became_guest",
         "Party",
-        "Bob left the trip",
+        "Bob deleted their account and is a guest on the trip now",
     )
     assert sun_note["trip_id"] == trip["id"]
     # Amy is only a member, and Sean isn't on that trip.
@@ -189,7 +213,7 @@ def test_organizers_hear_that_someone_left(client, make_user, make_trip):
 
 def test_their_items(client, make_user, make_trip):
     sun, amy = make_user("sun"), make_user("amy")
-    trip = make_trip(sun, members=[{"email": amy.email}])
+    trip = make_trip(sun, members=[{"email": amy.email}, {"email": "gran@example.com"}])
     url = f"/trips/{trip['id']}/items"
     ids = {m["email"]: m["id"] for m in trip["members"]}
 
@@ -205,7 +229,9 @@ def test_their_items(client, make_user, make_trip):
         assert response.status_code == 201, response.text
         return response.json()
 
-    add("Amy's spa", [amy.email], "private")  # nobody else can ever see it
+    # Private, and nobody left with an account on them: nobody can see these now.
+    add("Amy's spa", [amy.email], "private")
+    add("Amy and Gran's taxi", [amy.email, "gran@example.com"], "private")
     add("Amy and Sun's secret", [amy.email, sun.email], "private")
     add("Dinner", [amy.email, sun.email])
     add("Amy's flight", [amy.email])
@@ -215,8 +241,11 @@ def test_their_items(client, make_user, make_trip):
     items = {item["title"]: item for item in client.get(url, headers=sun).json()}
     assert set(items) == {"Amy and Sun's secret", "Dinner", "Amy's flight"}
     assert items["Dinner"]["created_by"] is None
-    assert [p["member"]["email"] for p in items["Dinner"]["participants"]] == [sun.email]
-    assert items["Amy's flight"]["participants"] == []
+    assert {p["member"]["email"] for p in items["Dinner"]["participants"]} == {
+        amy.email,
+        sun.email,
+    }
+    assert [p["member"]["email"] for p in items["Amy's flight"]["participants"]] == [amy.email]
 
 
 def test_what_goes_with_the_account(client, make_user, make_trip, credits_of, session):

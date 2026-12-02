@@ -9,12 +9,15 @@ leaving Wravel. `preview` lists those trips and why each is blocking;
 
 Then, in one transaction (the caller commits):
 
-- Trips they're on but don't own: they come off the roster, their RSVPs and
-  room spots with them. Private items left with no participant can't be seen
-  by anyone, so those go too; anything else they added stays, its creator
-  shown as nobody. The trip is settled for the smaller headcount, which
-  refunds its owner while the refund window is open, and its organizers are
-  told they left.
+- Trips they're on but don't own: they stay on as a guest without an
+  account, the way the organizer added them (the email and any name the
+  organizer gave; nothing from the account), so the group can keep planning
+  around them and what they shared on the trip stays in place. Their RSVPs
+  and room spots stay. The headcount doesn't change, so nothing is refunded.
+  Private items only they could see (no other participant with an account)
+  can't be seen by anyone now, so those go; anything else they added stays,
+  its creator shown as nobody. The organizers are told. Registering again
+  with that email links them back up, as for any guest.
 - Trips they own with nobody else on them, or only guests without an
   account, are deleted, as DELETE /trips/{id} would. The preview names those
   guests, so the person deleting knows who loses the plan.
@@ -48,9 +51,7 @@ from app.models import (
     User,
 )
 from app.services import credits
-from app.services.pricing import trip_days
-from app.services.trip_members import remove_member
-from app.services.trip_notifications import notify_member_left
+from app.services.trip_notifications import notify_member_became_guest
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,8 @@ class DeletionPlan:
     balance_cents: int
     blocking: list[BlockingTrip]
     to_delete: list[DeletedTrip]
-    to_leave: list[Trip]
+    # Trips they're on but don't own, where they stay on as a guest.
+    as_guest: list[Trip]
 
     @property
     def can_delete(self) -> bool:
@@ -120,11 +122,11 @@ def preview(session: Session, user: User) -> DeletionPlan:
         .order_by(Trip.start_date, Trip.created_at)
     ).all()
     plan = DeletionPlan(
-        balance_cents=credits.balance(session, user.id), blocking=[], to_delete=[], to_leave=[]
+        balance_cents=credits.balance(session, user.id), blocking=[], to_delete=[], as_guest=[]
     )
     for trip in trips:
         if trip.owner_id != user.id:
-            plan.to_leave.append(trip)
+            plan.as_guest.append(trip)
             continue
         others = sorted((m for m in trip.members if m.user_id != user.id), key=_seniority)
         registered = [m for m in others if m.user_id is not None]
@@ -143,8 +145,8 @@ def delete_account(session: Session, user: User, *, now: datetime) -> None:
     if not plan.can_delete:
         raise AccountDeletionBlocked(plan)
 
-    for trip in plan.to_leave:
-        _leave(session, trip, user, now)
+    for trip in plan.as_guest:
+        _become_guest(session, trip, user)
 
     for trip in (d.trip for d in plan.to_delete):
         credits.refund_all(session, trip, now=now)
@@ -162,40 +164,24 @@ def delete_account(session: Session, user: User, *, now: datetime) -> None:
     session.flush()
 
 
-def _leave(session: Session, trip: Trip, user: User, now: datetime) -> None:
+def _become_guest(session: Session, trip: Trip, user: User) -> None:
+    """Unlink their member row, keeping what the organizer entered."""
     member = next(m for m in trip.members if m.user_id == user.id)
-    # Their private items, before their participation goes with them.
-    private = select(TripItemParticipant.item_id).join(TripItem).where(
-        TripItemParticipant.member_id == member.id,
-        TripItem.visibility == TripItemVisibility.PRIVATE,
-    )
-    private_ids = list(session.scalars(private))
-
-    remove_member(session, trip, member)
+    member.user = None
     session.flush()
 
-    if private_ids:
-        orphans = session.scalars(
-            select(TripItem).where(
-                TripItem.id.in_(private_ids),
-                ~TripItem.participants.any(),
-            )
+    # Private items they were on that nobody with an account is on now.
+    unseen = session.scalars(
+        select(TripItem).where(
+            TripItem.trip_id == trip.id,
+            TripItem.visibility == TripItemVisibility.PRIVATE,
+            TripItem.participants.any(TripItemParticipant.member_id == member.id),
+            ~TripItem.participants.any(
+                TripItemParticipant.member.has(TripMember.user_id.is_not(None))
+            ),
         )
-        for item in orphans:
-            session.delete(item)
-
-    # A smaller roster only ever costs less, so this refunds the owner (while
-    # the window is open) or does nothing. If the trip were somehow underpaid
-    # it would charge, and the person leaving shouldn't pay that: leave it
-    # for the next edit to settle.
-    outcome = credits.settlement_for(
-        session,
-        trip,
-        days=trip_days(trip.start_date, trip.end_date),
-        members=len(trip.members),
-        now=now,
     )
-    if outcome.price_cents == 0:
-        credits.settle(session, trip, user, now=now)
+    for item in unseen:
+        session.delete(item)
 
-    notify_member_left(session, trip, user)
+    notify_member_became_guest(session, trip, user)
