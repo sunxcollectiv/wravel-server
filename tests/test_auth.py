@@ -81,7 +81,10 @@ def test_registering_emails_a_code_and_verifying_logs_in(client, mailer, session
     [mail] = mailer.sent
     assert mail.to == "sun@example.com"
     code = mailer.code_for("sun@example.com")
-    assert len(code) == 6 and code.isdigit() and code in mail.text
+    assert len(code) == 6 and code.isdigit()
+    assert mail.subject == f"{code} is your Wravel verification code"
+    assert code in mail.text and code in mail.html
+    assert "15 minutes" in mail.text and "15 minutes" in mail.html
 
     verified = _verify(client, code)
     assert verified.status_code == 200, verified.text
@@ -234,6 +237,16 @@ def test_logout_only_ends_that_login(client, make_user):
     assert client.post("/auth/logout", headers=phone).status_code == 204
     assert client.get("/users/me", headers=phone).status_code == 401
     assert client.get("/users/me", headers=laptop).status_code == 200
+
+
+def test_nothing_a_registrant_types_is_emailed(client, mailer):
+    # Anyone can register any address, so their own words would be sent from
+    # our domain to a stranger.
+    pitch = "<a href='https://scam.example'>Claim your prize</a>"
+    client.post("/auth/register", json={**SUN, "display_name": pitch})
+    [mail] = mailer.sent
+    for part in (mail.subject, mail.text, mail.html):
+        assert "scam" not in part and "prize" not in part
 
 
 def test_without_mail_from_only_a_local_server_registers(monkeypatch, caplog):

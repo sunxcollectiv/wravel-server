@@ -12,8 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import EmailVerification, TripMember, User
-from app.services import credits
-from app.services.mailer import Mail, Mailer, MailNotSent
+from app.services import credits, mail_templates
+from app.services.mailer import Mailer, MailNotSent
 
 CODE_TTL = timedelta(minutes=15)
 # A new code is only sent this long after the last, so registering or asking
@@ -50,17 +50,7 @@ def send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> Em
     current.expires_at = now + CODE_TTL
     current.attempts = 0
     session.commit()
-    minutes = int(CODE_TTL.total_seconds() // 60)
-    mail = Mail(
-        to=user.email,
-        subject=f"{code} is your Wravel code",
-        text=(
-            f"Hi {user.display_name},\n\n"
-            f"Enter {code} in Wravel to confirm your email address. "
-            f"It works for {minutes} minutes.\n\n"
-            "If you didn't sign up for Wravel, you can ignore this email.\n"
-        ),
-    )
+    mail = mail_templates.verification_code(user.email, code, int(CODE_TTL.total_seconds() // 60))
     try:
         mailer.send(mail)
     except MailNotSent:

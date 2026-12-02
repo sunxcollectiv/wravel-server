@@ -44,14 +44,23 @@ class ResendClient:
             raise ResendError(f"Resend returned {response.status_code}: {response.text}")
         return response.json()
 
-    def send_email(self, *, sender: str, to: str, subject: str, text: str) -> str:
-        """Sends a plain-text email; returns Resend's id for it."""
+    def send_email(
+        self, *, sender: str, to: str, subject: str, text: str, html: str | None = None
+    ) -> str:
+        """Sends an email, plain text with an HTML alternative if given;
+        returns Resend's id for it."""
         if not self._api_key:
             raise ResendNotConfigured("RESEND_API_KEY is not set")
         try:
             response = self._http.post(
                 "/emails",
-                json={"from": sender, "to": [to], "subject": subject, "text": text},
+                json={
+                    "from": sender,
+                    "to": [to],
+                    "subject": subject,
+                    "text": text,
+                    **({"html": html} if html else {}),
+                },
                 headers={"Authorization": f"Bearer {self._api_key}"},
             )
         except httpx.HTTPError as exc:

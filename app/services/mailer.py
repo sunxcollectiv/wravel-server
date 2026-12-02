@@ -19,6 +19,8 @@ class Mail:
     to: str
     subject: str
     text: str
+    # The same message for mail apps that show HTML; text is the fallback.
+    html: str | None = None
 
 
 class Mailer:
@@ -40,7 +42,11 @@ class Mailer:
             raise MailNotSent("MAIL_FROM is not set")
         try:
             self._resend.send_email(
-                sender=self._sender, to=mail.to, subject=mail.subject, text=mail.text
+                sender=self._sender,
+                to=mail.to,
+                subject=mail.subject,
+                text=mail.text,
+                html=mail.html,
             )
         except ResendError as exc:
             logger.error("Couldn't email %s: %s", mail.to, exc)
