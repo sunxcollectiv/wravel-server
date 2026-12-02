@@ -22,13 +22,13 @@ from app.models import (
     Trip,
     TripDay,
     TripGroup,
-    TripItemParticipant,
     TripMember,
     TripRole,
     User,
 )
 from app.schemas import (
     Itinerary,
+    OwnershipTransfer,
     TripCreate,
     TripDayRead,
     TripDayUpdate,
@@ -40,7 +40,7 @@ from app.schemas import (
     TripRead,
     TripUpdate,
 )
-from app.services import credits, pricing
+from app.services import credits, pricing, trip_members
 from app.services.credits import InsufficientCredits, PriceChanged, Settlement
 from app.services.item_visibility import visible_items_for
 from app.services.itinerary import build_itinerary
@@ -48,6 +48,7 @@ from app.services.trip_days import sync_trip_days
 from app.services.trip_groups import group_links, my_cluster, split_primary
 from app.services.trip_notifications import (
     TripSnapshot,
+    notify_ownership_transferred,
     notify_trip_extended,
     notify_trip_updated,
 )
@@ -68,16 +69,6 @@ def _clean_area_ids(session: SessionDep, area_ids: list[uuid.UUID]) -> list[uuid
     if missing:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Area(s) not found: {', '.join(missing)}")
     return unique
-
-
-def _remove_member(session: SessionDep, trip: Trip, member: TripMember) -> None:
-    """They come off every item they were a participant on. Items they added
-    stay. The FK would cascade the rows, but removing them through each item
-    keeps any item already loaded in the session in step."""
-    answers = select(TripItemParticipant).where(TripItemParticipant.member_id == member.id)
-    for row in session.scalars(answers.options(selectinload(TripItemParticipant.item))):
-        row.item.participants.remove(row)  # delete-orphan
-    trip.members.remove(member)  # delete-orphan
 
 
 def _new_member(session: SessionDep, trip: Trip, entry: TripMemberCreate) -> TripMember:
@@ -114,7 +105,7 @@ def _set_members(
         listed = {entry.email for entry in entries}
         for member in list(trip.members):
             if member.email not in listed and member.user_id != trip.owner_id:
-                _remove_member(session, trip, member)
+                trip_members.remove_member(session, trip, member)
 
 
 def attach_areas(session: SessionDep, trips: list[Trip]) -> None:
@@ -524,6 +515,32 @@ def update_member(
     return member
 
 
+@router.post("/{trip_id}/owner", response_model=TripRead)
+def transfer_ownership(
+    payload: OwnershipTransfer, trip: OwnedTrip, user: CurrentUser, session: SessionDep
+) -> Trip:
+    """Hand the trip to another member with an account. Owner only. They're
+    made an organizer if they weren't one; the old owner stays on as an
+    organizer. No credits move: what was paid stays on the payers' ledgers,
+    and refunds from here on go to the new owner."""
+    member = next((m for m in trip.members if m.id == payload.member_id), None)
+    if member is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
+    if member.user is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Only someone with an account can own the trip"
+        )
+    if member.user_id == trip.owner_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "They already own the trip")
+    member.role = TripRole.ORGANIZER
+    trip.owner_id = member.user_id
+    notify_ownership_transferred(session, trip, user, member.user)
+    session.commit()
+    session.refresh(trip)
+    attach_areas(session, [trip])
+    return trip
+
+
 @router.delete("/{trip_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_member(
     member_id: uuid.UUID, trip: ViewableTrip, user: CurrentUser, session: SessionDep, now: Now
@@ -541,6 +558,6 @@ def remove_member(
     if member.user_id == trip.owner_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "The owner can't be removed from their trip")
     with session.begin_nested():
-        _remove_member(session, trip, member)
+        trip_members.remove_member(session, trip, member)
         _settle(session, trip, user, now, None)
     session.commit()

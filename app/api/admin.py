@@ -19,7 +19,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api import announcements, areas, places, received_images, received_mail
 from app.api.credits import DEFAULT_PAGE, PageCursor, PageLimit, read_statement
-from app.api.deps import SessionDep
+from app.api.deps import Now, SessionDep
+from app.api.users import blocked
 from app.models import Notification, NotificationCategory, Trip, TripItem, TripMember, User
 from app.schemas import (
     AdminNotificationPage,
@@ -34,7 +35,8 @@ from app.schemas import (
     NotificationSendResult,
     UserRead,
 )
-from app.services import credits
+from app.services import account_deletion, credits
+from app.services.account_deletion import AccountDeletionBlocked
 from app.services.notifications import notify
 
 router = APIRouter(prefix="/admin")
@@ -75,6 +77,27 @@ def list_users(
         limit=limit,
         offset=offset,
     )
+
+
+@router.delete(
+    "/users/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["admin/users"],
+    summary="[admin] Delete a user",
+)
+def delete_user(user_id: uuid.UUID, session: SessionDep, now: Now) -> None:
+    """Delete an account on the user's behalf (a support request), exactly as
+    DELETE /users/me would, without the password. 409 while they own a trip
+    someone else with an account is on: they have to hand it off, take those
+    people off it, or delete it first."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    try:
+        account_deletion.delete_account(session, user, now=now)
+    except AccountDeletionBlocked as exc:
+        raise blocked(exc) from None
+    session.commit()
 
 
 @router.get("/trips", response_model=AdminTripPage, tags=["admin/trips"], summary="[admin] List trips")

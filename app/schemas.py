@@ -72,6 +72,53 @@ class UserRead(ReadModel):
     created_at: datetime
 
 
+class AccountDeletionRequest(BaseModel):
+    # Checked again before anything is deleted. No minimum: a wrong guess is a 401.
+    password: str = Field(max_length=128)
+
+
+class DeletionTripRef(ReadModel):
+    id: uuid.UUID
+    title: str
+    start_date: date
+    end_date: date
+
+
+class BlockingTrip(DeletionTripRef):
+    """A trip the account owns that someone else with an account is on. Before
+    the account can go, it has to be handed to one of them (POST
+    /trips/{id}/owner), they have to be taken off it, or it has to be deleted.
+    `reason` is a code for clients to branch on (only "registered_members" so
+    far), `message` says the same for a person, and `registered_members` are
+    who's in the way, which is also who it can be handed to: organizers first,
+    then by how long they've been on it."""
+
+    reason: Literal["registered_members"]
+    message: str
+    registered_members: list["TripMemberRead"]
+
+
+class DeletedTrip(DeletionTripRef):
+    """An owned trip that goes with the account. `guests` are the others on it
+    (none with an account), who lose the plan with it."""
+
+    guests: list["TripMemberRead"]
+
+
+class AccountDeletionEligibility(BaseModel):
+    """What deleting the account would do, for the confirmation screen."""
+
+    # False while any trip is blocking.
+    can_delete: bool
+    # Forfeited: credits aren't cashed out (store refunds go through Apple).
+    credits_balance_cents: int
+    blocking_trips: list[BlockingTrip]
+    # Owned trips with nobody else on them, or only guests without an account.
+    trips_to_delete: list[DeletedTrip]
+    # Trips they're on but don't own: they're taken off them.
+    trips_to_leave: list[DeletionTripRef]
+
+
 class AdminUserPage(BaseModel):
     """A page of users for the admin dashboard, newest first, plus the total
     across all pages for the pager."""
@@ -379,6 +426,11 @@ class TripMemberRead(ReadModel):
     user: UserRead | None
     role: TripRole
     created_at: datetime
+
+
+class OwnershipTransfer(BaseModel):
+    # A member of the trip with an account.
+    member_id: uuid.UUID
 
 
 class TripCreate(BaseModel):

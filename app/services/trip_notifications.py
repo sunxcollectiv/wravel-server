@@ -12,7 +12,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from app.models import NotificationCategory, Trip, User
+from app.models import NotificationCategory, Trip, TripRole, User
 from app.services.notifications import notify, trip_audience
 
 # How each change reads in a sentence, in the order they're listed.
@@ -145,4 +145,37 @@ def notify_trip_extended(session: Session, parent: Trip, extension: Trip, actor:
         data={"extension_trip_id": str(extension.id)},
         actor_id=actor.id,
         trip_id=parent.id,
+    )
+
+
+def notify_ownership_transferred(session: Session, trip: Trip, actor: User, to: User) -> int:
+    """Tell the new owner the trip is now theirs."""
+    return notify(
+        session,
+        user_ids=[to.id],
+        category=NotificationCategory.TRIP_ACTIVITY,
+        type="trip.ownership_transferred",
+        title=trip.title,
+        body=f"{actor.display_name} made you the owner of the trip",
+        actor_id=actor.id,
+        trip_id=trip.id,
+    )
+
+
+def notify_member_left(session: Session, trip: Trip, leaver: User) -> int:
+    """Tell the trip's organizers that someone left it because they deleted
+    their account. Call after they're off the roster. The text is a snapshot,
+    so their name survives the account; the actor link doesn't."""
+    organizers = [
+        m.user_id for m in trip.members if m.role is TripRole.ORGANIZER and m.user_id is not None
+    ]
+    return notify(
+        session,
+        user_ids=organizers,
+        category=NotificationCategory.TRIP_ACTIVITY,
+        type="trip.member_left",
+        title=trip.title,
+        body=f"{leaver.display_name} left the trip",
+        actor_id=leaver.id,
+        trip_id=trip.id,
     )
