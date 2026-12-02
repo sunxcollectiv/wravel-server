@@ -1,22 +1,16 @@
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, Now, SessionDep
 from app.models import User
-from app.schemas import (
-    AccountDeletionEligibility,
-    AccountDeletionRequest,
-    BlockingTrip,
-    DeletedTrip,
-    DeletionTripRef,
-    UserRead,
-    UserUpdate,
-)
+from app.schemas import AccountDeletionEligibility, AccountDeletionRequest, UserRead, UserUpdate
 from app.security import verify_password
 from app.services import account_deletion
-from app.services.account_deletion import AccountDeletionBlocked, DeletionPlan
+from app.services.account_deletion import AccountDeletionBlocked
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -39,34 +33,19 @@ def update_me(payload: UserUpdate, user: CurrentUser, session: SessionDep) -> Us
     return user
 
 
-def _trip_ref(trip) -> dict:
-    return DeletionTripRef.model_validate(trip).model_dump()
-
-
-def deletion_preview(plan: DeletionPlan) -> AccountDeletionEligibility:
-    return AccountDeletionEligibility(
-        can_delete=plan.can_delete,
-        credits_balance_cents=plan.balance_cents,
-        blocking_trips=[
-            BlockingTrip(
-                **_trip_ref(b.trip),
-                reason=b.reason,
-                message=b.message,
-                registered_members=b.registered_members,
-            )
-            for b in plan.blocking
-        ],
-        trips_to_delete=[DeletedTrip(**_trip_ref(d.trip), guests=d.guests) for d in plan.to_delete],
-        trips_as_guest=[DeletionTripRef.model_validate(t) for t in plan.as_guest],
-    )
-
-
-def blocked(exc: AccountDeletionBlocked) -> HTTPException:
-    """409 with the trips still in the way, in the preview's shape."""
-    return HTTPException(
-        status.HTTP_409_CONFLICT,
-        {"message": str(exc), **deletion_preview(exc.plan).model_dump(mode="json")},
-    )
+def delete_account(session: Session, user: User, now: datetime) -> None:
+    """Delete the account and commit, or 409 with the trips still in the way,
+    in the shape GET /users/me/deletion-eligibility returns. Shared with the
+    admin delete."""
+    try:
+        account_deletion.delete_account(session, user, now=now)
+    except AccountDeletionBlocked as exc:
+        eligibility = AccountDeletionEligibility.model_validate(exc.plan)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"message": str(exc), **eligibility.model_dump(mode="json")},
+        ) from None
+    session.commit()
 
 
 @router.get("/me/deletion-eligibility", response_model=AccountDeletionEligibility)
@@ -76,7 +55,7 @@ def read_deletion_eligibility(user: CurrentUser, session: SessionDep) -> Account
     could take it (`can_delete` is false while there are any); the owned
     trips that go with it, with any guests without an account who lose them;
     and the trips they'd stay on as a guest."""
-    return deletion_preview(account_deletion.preview(session, user))
+    return AccountDeletionEligibility.model_validate(account_deletion.preview(session, user))
 
 
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
@@ -89,11 +68,7 @@ def delete_me(
     device is signed out."""
     if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect password")
-    try:
-        account_deletion.delete_account(session, user, now=now)
-    except AccountDeletionBlocked as exc:
-        raise blocked(exc) from None
-    session.commit()
+    delete_account(session, user, now)
 
 
 @router.get("", response_model=list[UserRead])

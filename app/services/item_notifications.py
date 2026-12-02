@@ -32,7 +32,7 @@ from app.models import (
     User,
 )
 from app.services.item_edits import legs_state, lodging_state, rooms_state
-from app.services.notifications import notify, trip_audience
+from app.services.notifications import and_list, notify, trip_audience
 
 # How each change reads in a list, in the order they're listed.
 _LABELS = {
@@ -113,12 +113,6 @@ def changes_between(before: ItemSnapshot, after: ItemSnapshot) -> list[str]:
     return [key for key in _LABELS if getattr(before, key) != getattr(after, key)]
 
 
-def _and(labels: list[str]) -> str:
-    if len(labels) == 1:
-        return labels[0]
-    return f"{', '.join(labels[:-1])} and {labels[-1]}"
-
-
 def day(moment: datetime) -> str:
     """"Nov 12"."""
     return f"{moment:%b} {moment.day}"
@@ -157,7 +151,7 @@ def _summary(
         return f"{actor} updated who's going to {name}"
     if changes == ["details"]:
         return f"{actor} updated the details of {name}"
-    return f"{actor} updated the {_and([_LABELS[key] for key in changes])} of {name}"
+    return f"{actor} updated the {and_list([_LABELS[key] for key in changes])} of {name}"
 
 
 def _user_ids(session: Session, member_ids: frozenset[uuid.UUID]) -> set[uuid.UUID]:

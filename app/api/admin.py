@@ -20,7 +20,7 @@ from sqlalchemy.orm import selectinload
 from app.api import announcements, areas, places, received_images, received_mail
 from app.api.credits import DEFAULT_PAGE, PageCursor, PageLimit, read_statement
 from app.api.deps import Now, SessionDep
-from app.api.users import blocked
+from app.api.users import delete_account
 from app.models import Notification, NotificationCategory, Trip, TripItem, TripMember, User
 from app.schemas import (
     AdminNotificationPage,
@@ -35,8 +35,7 @@ from app.schemas import (
     NotificationSendResult,
     UserRead,
 )
-from app.services import account_deletion, credits
-from app.services.account_deletion import AccountDeletionBlocked
+from app.services import credits
 from app.services.notifications import notify
 
 router = APIRouter(prefix="/admin")
@@ -93,11 +92,7 @@ def delete_user(user_id: uuid.UUID, session: SessionDep, now: Now) -> None:
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-    try:
-        account_deletion.delete_account(session, user, now=now)
-    except AccountDeletionBlocked as exc:
-        raise blocked(exc) from None
-    session.commit()
+    delete_account(session, user, now)
 
 
 @router.get("/trips", response_model=AdminTripPage, tags=["admin/trips"], summary="[admin] List trips")

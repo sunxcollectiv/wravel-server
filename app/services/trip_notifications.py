@@ -13,7 +13,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.models import NotificationCategory, Trip, TripRole, User
-from app.services.notifications import notify, trip_audience
+from app.services.notifications import and_list, notify, trip_audience
 
 # How each change reads in a sentence, in the order they're listed.
 _LABELS = {
@@ -85,10 +85,7 @@ def _summary(actor: str, changes: list[str], before: TripSnapshot, trip: Trip) -
         return f"{actor} changed the dates to {date_range(trip.start_date, trip.end_date)}"
     if changes == ["members"]:
         return f"{actor} updated who's going"
-    labels = [_LABELS[key] for key in changes]
-    if len(labels) == 1:
-        return f"{actor} updated the {labels[0]}"
-    return f"{actor} updated the {', '.join(labels[:-1])} and {labels[-1]}"
+    return f"{actor} updated the {and_list([_LABELS[key] for key in changes])}"
 
 
 def notify_trip_updated(

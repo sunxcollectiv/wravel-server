@@ -77,35 +77,37 @@ class AccountDeletionRequest(BaseModel):
     password: str = Field(max_length=128)
 
 
-class DeletionTripRef(ReadModel):
+class TripRef(ReadModel):
+    """A trip named in passing: enough to show and link to it."""
+
     id: uuid.UUID
     title: str
     start_date: date
     end_date: date
 
 
-class BlockingTrip(DeletionTripRef):
+class BlockingTrip(TripRef):
     """A trip the account owns that someone else with an account is on. Before
     the account can go, it has to be handed to one of them (POST
     /trips/{id}/owner), they have to be taken off it, or it has to be deleted.
     `reason` is a code for clients to branch on (only "registered_members" so
     far), `message` says the same for a person, and `registered_members` are
     who's in the way, which is also who it can be handed to: organizers first,
-    then by how long they've been on it."""
+    then in roster order."""
 
     reason: Literal["registered_members"]
     message: str
     registered_members: list["TripMemberRead"]
 
 
-class DeletedTrip(DeletionTripRef):
+class DeletedTrip(TripRef):
     """An owned trip that goes with the account. `guests` are the others on it
     (none with an account), who lose the plan with it."""
 
     guests: list["TripMemberRead"]
 
 
-class AccountDeletionEligibility(BaseModel):
+class AccountDeletionEligibility(ReadModel):
     """What deleting the account would do, for the confirmation screen."""
 
     # False while any trip is blocking.
@@ -117,7 +119,7 @@ class AccountDeletionEligibility(BaseModel):
     trips_to_delete: list[DeletedTrip]
     # Trips they're on but don't own: they stay on as a guest without an
     # account (the email and any name the organizer gave them).
-    trips_as_guest: list[DeletionTripRef]
+    trips_as_guest: list[TripRef]
 
 
 class AdminUserPage(BaseModel):
@@ -1117,15 +1119,6 @@ class TripQuote(BaseModel):
         return self.extra_members * self.days
 
 
-class CreditTripRef(ReadModel):
-    """The trip a ledger row is about, as it is now."""
-
-    id: uuid.UUID
-    title: str
-    start_date: date
-    end_date: date
-
-
 class CreditPartyRead(ReadModel):
     """Someone else's side of a ledger row (or the reader's own: compare ids)."""
 
@@ -1144,7 +1137,7 @@ class CreditEntryRead(ReadModel):
     trip_id: uuid.UUID | None
     # The trip as it is now, for linking to it: null once it's deleted or
     # the reader is no longer on it (`title` still says what it was).
-    trip: CreditTripRef | None
+    trip: TripRef | None
     # On a refund: the charge it gives back, and who paid that charge. Refunds
     # all go to the trip's owner, so it may have been someone else's payment.
     refund_of_id: uuid.UUID | None

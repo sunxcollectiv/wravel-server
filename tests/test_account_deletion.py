@@ -179,13 +179,8 @@ def test_they_stay_on_other_trips_as_a_guest(client, make_user, make_trip, credi
     assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 940
 
     # Registering again with the address links the same row back up.
-    again = client.post(
-        "/auth/register",
-        json={"email": amy.email, "password": PASSWORD, "display_name": "Amy"},
-    )
-    assert again.status_code == 201, again.text
-    headers = {"Authorization": f"Bearer {again.json()['token']}"}
-    assert [t["id"] for t in client.get("/trips", headers=headers).json()] == [trip["id"]]
+    again = make_user("amy", credits=0)
+    assert [t["id"] for t in client.get("/trips", headers=again).json()] == [trip["id"]]
 
 
 def test_organizers_hear_that_someone_became_a_guest(client, make_user, make_trip):
@@ -275,14 +270,9 @@ def test_what_goes_with_the_account(client, make_user, make_trip, credits_of, se
     entries = session.scalars(select(CreditEntry)).all()
     assert entries and {e.user_id for e in entries} == {None}
 
-    # The email can sign up again, fresh: no trips, no credits carried over.
-    again = client.post(
-        "/auth/register",
-        json={"email": amy.email, "password": PASSWORD, "display_name": "Amy"},
-    )
-    assert again.status_code == 201, again.text
-    headers = {"Authorization": f"Bearer {again.json()['token']}"}
-    assert client.get("/trips", headers=headers).json() == []
+    # The email can sign up again, fresh: its solo trip went with the account.
+    # (No second helping of welcome credits: see test_credits.)
+    assert client.get("/trips", headers=make_user("amy", credits=0)).json() == []
 
 
 def test_admins_can_delete_an_account(client, make_user, make_trip, admin):
