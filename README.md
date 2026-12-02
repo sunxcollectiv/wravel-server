@@ -378,11 +378,13 @@ someone who doesn't own it:
 1. `POST /auth/register` creates the account and emails a 6-digit code (202, no
    token). Registering again with an email that hasn't been verified replaces
    that account's password and details.
-2. `POST /auth/verify-email` with the code returns a token, like logging in. It
-   is also when the account gets its welcome credits and joins the trips it was
-   added to by email.
+2. `POST /auth/verify-email` with the code and the password they registered
+   with returns a token, like logging in. The password has to match, so whoever
+   registers an unverified address after its owner can't use the owner's code
+   to take the account. Verifying is also when the account gets its welcome
+   credits and joins the trips it was added to by email.
 
-A code lasts 15 minutes and 5 wrong guesses; `POST /auth/resend-code` sends a new
+A code lasts 15 minutes and 5 failed tries; `POST /auth/resend-code` sends a new
 one, at most once a minute. Logging in before verifying is a 403 with
 `reason: "email_unverified"`, and sends a new code. Until it is verified an
 account can't be found by email, added to a trip, or matched as the sender of

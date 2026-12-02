@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import EmailVerification, TripMember, User
+from app.security import verify_password
 from app.services import credits, mail_templates
 from app.services.mailer import Mailer, MailNotSent
 
@@ -60,19 +61,30 @@ def send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> Em
     return current
 
 
-def verify(session: Session, email: str, code: str, now: datetime) -> User | None:
-    """The account, now verified, if `code` is the one last sent to `email`
-    and still good; None otherwise (unknown email, already verified, no code,
-    expired, too many wrong guesses, or wrong). Verifying links the account
-    to trips it was invited to by email and grants its welcome credits.
-    Commits either way: a wrong guess counts against the code."""
+def verify(
+    session: Session, email: str, code: str, password: str, now: datetime
+) -> User | None:
+    """The account, now verified, if `code` is the one last sent to `email`,
+    still good, and `password` is the account's; None otherwise (unknown
+    email, already verified, no code, expired, too many failed tries, wrong
+    code or wrong password). Verifying links the account to trips it was
+    invited to by email and grants its welcome credits. Commits either way:
+    a failed try counts against the code.
+
+    The password is what stops a takeover. Registering again with an email
+    that isn't verified replaces the account's password, so without it,
+    someone who registered the address after its owner would get an account
+    verified by the owner's code and logged in with their own password. With
+    it, the owner's code no longer works for them either, and the owner
+    registers again to take the account back."""
     user = unverified_user(session, email)
     pending = session.get(EmailVerification, user.id) if user else None
     if user is None or pending is None:
         return None
     if now >= pending.expires_at or pending.attempts >= MAX_ATTEMPTS:
         return None
-    if not hmac.compare_digest(pending.code_hash, _code_hash(user, code.strip())):
+    right_code = hmac.compare_digest(pending.code_hash, _code_hash(user, code.strip()))
+    if not (right_code and verify_password(password, user.password_hash)):
         pending.attempts += 1
         session.commit()
         return None

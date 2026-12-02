@@ -167,6 +167,8 @@ class Credentials(BaseModel):
 class EmailVerificationRequest(BaseModel):
     email: Email
     code: str = Field(min_length=1, max_length=12)
+    # The password they registered with. No minimum: a wrong one is a 400.
+    password: str = Field(max_length=128)
 
 
 class ResendCodeRequest(BaseModel):

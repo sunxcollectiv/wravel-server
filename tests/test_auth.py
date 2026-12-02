@@ -40,9 +40,7 @@ def test_passwords_tokens_and_codes_are_not_stored_or_returned_in_the_clear(
     assert session.scalar(select(EmailVerification.code_hash)) != code
     assert code not in sent.text
 
-    registered = client.post(
-        "/auth/verify-email", json={"email": "sun@example.com", "code": code}
-    ).json()
+    registered = _verify(client, code).json()
     assert "password" not in str(registered["user"])
     user = session.scalar(select(User))
     assert user.password_hash.startswith("$argon2")
@@ -71,8 +69,9 @@ def test_login(client, register):
 # --- verifying the email ---
 
 
-def _verify(client, code, email="sun@example.com"):
-    return client.post("/auth/verify-email", json={"email": email, "code": code})
+def _verify(client, code, email="sun@example.com", password=PASSWORD):
+    body = {"email": email, "code": code, "password": password}
+    return client.post("/auth/verify-email", json=body)
 
 
 def test_registering_emails_a_code_and_verifying_logs_in(client, mailer, session):
@@ -169,13 +168,35 @@ def test_registering_again_takes_over_an_unverified_account(client, mailer, sess
     code = mailer.code_for("sun@example.com")
     if code != squatter_code:
         assert _verify(client, squatter_code).status_code == 400
-    verified = _verify(client, code).json()
+    verified = _verify(client, code, password="the owner's own password").json()
     assert verified["user"]["display_name"] == "Sun"
     assert len(session.scalars(select(User)).all()) == 1
 
     login = {"email": "sun@example.com", "password": "the owner's own password"}
     assert client.post("/auth/login", json=login).status_code == 200
     assert client.post("/auth/login", json={**login, "password": PASSWORD}).status_code == 401
+
+
+def test_registering_after_the_owner_doesnt_take_their_account(client, mailer, clock):
+    # The owner registers; before they enter the code, someone else registers
+    # the same address with a password of their own.
+    client.post("/auth/register", json={**SUN, "password": "the owner's own password"})
+    clock.now += timedelta(minutes=1)
+    client.post("/auth/register", json={**SUN, "password": "the attacker's password"})
+
+    # The newest code is in the owner's inbox. With the owner's password it
+    # doesn't verify the attacker's account, and the attacker hasn't the code.
+    code = mailer.code_for("sun@example.com")
+    assert _verify(client, code, password="the owner's own password").status_code == 400
+    attacker = {"email": "sun@example.com", "password": "the attacker's password"}
+    assert client.post("/auth/login", json=attacker).status_code == 403
+
+    # Registering again takes it back, and then the owner's code works.
+    clock.now += timedelta(minutes=1)
+    client.post("/auth/register", json={**SUN, "password": "the owner's own password"})
+    code = mailer.code_for("sun@example.com")
+    assert _verify(client, code, password="the owner's own password").status_code == 200
+    assert client.post("/auth/login", json=attacker).status_code == 401
 
 
 def test_a_failed_email_can_be_retried(client, mailer):

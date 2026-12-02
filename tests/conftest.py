@@ -367,7 +367,8 @@ def register(client: TestClient, mailer: FakeMailer) -> Callable[..., dict[str, 
         registered = client.post("/auth/register", json=body)
         assert registered.status_code == 202, registered.text
         verified = client.post(
-            "/auth/verify-email", json={"email": email, "code": mailer.code_for(email)}
+            "/auth/verify-email",
+            json={"email": email, "code": mailer.code_for(email), "password": body["password"]},
         )
         assert verified.status_code == 200, verified.text
         return verified.json()

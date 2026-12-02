@@ -79,15 +79,21 @@ def register(
 
 @router.post("/verify-email", response_model=TokenRead)
 def verify_email(payload: EmailVerificationRequest, session: SessionDep, now: Now) -> TokenRead:
-    """Finishes registering with the code that was emailed, and logs in.
-    Verifying puts their welcome credits on their balance (once per inbox,
-    even if an earlier account with it was deleted) and links the account to
-    any trips they were added to by email. A code works for 15 minutes and
-    for 5 wrong guesses; one 400 covers every reason it didn't work (send a
-    new one with POST /auth/resend-code)."""
-    user = email_verification.verify(session, payload.email, payload.code, now)
+    """Finishes registering with the code that was emailed and the password
+    they registered with, and logs in. The password has to match: registering
+    again replaces it, so the code alone can't hand the account to whoever
+    registered the address last. Verifying puts their welcome credits on
+    their balance (once per inbox, even if an earlier account with it was
+    deleted) and links the account to any trips they were added to by email.
+    A code works for 15 minutes and for 5 failed tries; one 400 covers every
+    reason it didn't work (send a new one with POST /auth/resend-code, or
+    register again)."""
+    user = email_verification.verify(session, payload.email, payload.code, payload.password, now)
     if user is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong or has expired")
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "That code is wrong or has expired, or the password doesn't match",
+        )
     return _issue_token(session, user)
 
 
