@@ -4,8 +4,9 @@ import httpx
 
 from app.config import get_settings
 
-# Resend's REST API. We only talk to the inbound ("receiving") side here —
-# sending lives elsewhere. The received-email endpoints are in private beta and
+# Resend's REST API: the inbound ("receiving") side for forwarded mail, and
+# sending for the few emails the server writes itself (app/services/mailer.py).
+# The received-email endpoints are in private beta and
 # may change before GA. See https://resend.com/docs/api-reference/emails.
 RESEND_BASE_URL = "https://api.resend.com"
 RECEIVING_PATH = "/emails/receiving"
@@ -20,7 +21,7 @@ class ResendNotConfigured(ResendError):
 
 
 class ResendClient:
-    """Thin httpx wrapper over the Resend inbound email API. Modelled on
+    """Thin httpx wrapper over the Resend email API. Modelled on
     GooglePlacesClient: a bare key plus an injectable http client, and plain
     dicts out so the schema layer decides what to surface."""
 
@@ -42,6 +43,22 @@ class ResendClient:
         if response.status_code != 200:
             raise ResendError(f"Resend returned {response.status_code}: {response.text}")
         return response.json()
+
+    def send_email(self, *, sender: str, to: str, subject: str, text: str) -> str:
+        """Sends a plain-text email; returns Resend's id for it."""
+        if not self._api_key:
+            raise ResendNotConfigured("RESEND_API_KEY is not set")
+        try:
+            response = self._http.post(
+                "/emails",
+                json={"from": sender, "to": [to], "subject": subject, "text": text},
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        except httpx.HTTPError as exc:
+            raise ResendError(f"Resend request failed: {exc}") from exc
+        if response.status_code != 200:
+            raise ResendError(f"Resend returned {response.status_code}: {response.text}")
+        return response.json()["id"]
 
     def list_received_emails(
         self,

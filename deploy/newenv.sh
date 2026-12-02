@@ -113,6 +113,12 @@ if [[ "$TRIP_INBOXES" != *@* ]]; then
     exit 1
 fi
 
+# Verification codes go out through Resend from this address, whose domain
+# must be verified for sending there. Left blank locally, the server logs each
+# email instead; a server without it can't register anyone.
+if (( SERVER )); then MAIL_FROM_DEFAULT="Wravel <no-reply@wravel.app>"; else MAIL_FROM_DEFAULT=""; fi
+ask MAIL_FROM "Sender of the server's emails, e.g. Wravel <no-reply@wravel.app>" "$MAIL_FROM_DEFAULT"
+
 ask APNS_KEY_ID  "APNs key id"
 ask APNS_TEAM_ID "Apple team id"
 APNS_PRIVATE_KEY="${APNS_PRIVATE_KEY:-$(old APNS_PRIVATE_KEY)}"
@@ -201,6 +207,8 @@ umask 077
     line RESEND_WEBHOOK_SECRET "$RESEND_WEBHOOK_SECRET"
     echo "# The inbox this environment takes forwarded mail for; other mail is skipped"
     line TRIP_INBOXES "$TRIP_INBOXES"
+    echo "# Sender of verification codes (through Resend). Blank locally: they are logged"
+    line MAIL_FROM "$MAIL_FROM"
     echo
     echo "# --- Apple push notifications --------------------------------------------"
     line APNS_KEY_ID "$APNS_KEY_ID"

@@ -164,6 +164,22 @@ class Credentials(BaseModel):
     password: str = Field(max_length=128)
 
 
+class EmailVerificationRequest(BaseModel):
+    email: Email
+    code: str = Field(min_length=1, max_length=12)
+
+
+class ResendCodeRequest(BaseModel):
+    email: Email
+
+
+class VerificationSent(BaseModel):
+    """A code is on its way to `email`, good until `expires_at`."""
+
+    email: str
+    expires_at: datetime
+
+
 class TokenRead(BaseModel):
     """`token` goes in the `Authorization: Bearer` header of later requests."""
 

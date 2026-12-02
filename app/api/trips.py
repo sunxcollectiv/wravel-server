@@ -90,12 +90,15 @@ def _member_or_404(trip: Trip, member_id: uuid.UUID) -> TripMember:
 
 
 def _new_member(session: SessionDep, trip: Trip, entry: TripMemberCreate) -> TripMember:
-    """A member row for `entry`, linked to the account with that email if any."""
+    """A member row for `entry`, linked to the account with that email if any.
+    An unverified account isn't linked: it is when it verifies."""
     member = TripMember(
         email=entry.email,
         name=entry.name,
         role=entry.role,
-        user_id=session.scalar(select(User.id).where(User.email == entry.email)),
+        user_id=session.scalar(
+            select(User.id).where(User.email == entry.email, User.email_verified_at.is_not(None))
+        ),
     )
     trip.members.append(member)
     return member

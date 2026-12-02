@@ -1,16 +1,25 @@
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import CurrentAccessToken, SessionDep
+from app.api.deps import CurrentAccessToken, Now, SessionDep
 from app.config import get_settings
-from app.models import AccessToken, TripMember, User
-from app.schemas import Credentials, TokenRead, UserCreate
+from app.models import AccessToken, User
+from app.schemas import (
+    Credentials,
+    EmailVerificationRequest,
+    ResendCodeRequest,
+    TokenRead,
+    UserCreate,
+    VerificationSent,
+)
 from app.security import hash_password, hash_token, new_token, verify_password
-from app.services import credits
+from app.services import email_verification
+from app.services.mailer import Mailer, MailNotSent, get_mailer
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -27,38 +36,94 @@ def _issue_token(session: Session, user: User) -> TokenRead:
     return TokenRead(token=token, expires_at=access_token.expires_at, user=user)
 
 
-@router.post("/register", response_model=TokenRead, status_code=status.HTTP_201_CREATED)
-def register(payload: UserCreate, session: SessionDep) -> TokenRead:
-    """Also puts their welcome credits on their balance (once per email, even
-    if an earlier account with it was deleted), and links the new
-    account to any trips they were added to by email, so those trips are
-    theirs to open straight away."""
-    fields = payload.model_dump(exclude={"password"})
-    user = User(**fields, password_hash=hash_password(payload.password))
-    session.add(user)
+MailerDep = Annotated[Mailer, Depends(get_mailer)]
+
+
+def _send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> VerificationSent:
     try:
-        session.flush()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Email is already registered") from None
-    waiting = select(TripMember).where(
-        TripMember.email == user.email, TripMember.user_id.is_(None)
-    )
-    for member in session.scalars(waiting):
-        member.user = user
-    credits.grant_welcome(session, user)
+        pending = email_verification.send_code(session, user, mailer, now)
+    except MailNotSent:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Couldn't send the verification email"
+        ) from None
+    return VerificationSent(email=user.email, expires_at=pending.expires_at)
+
+
+@router.post("/register", response_model=VerificationSent, status_code=status.HTTP_202_ACCEPTED)
+def register(
+    payload: UserCreate, session: SessionDep, mailer: MailerDep, now: Now
+) -> VerificationSent:
+    """Creates the account and emails a 6-digit code to the address; no token
+    yet. POST /auth/verify-email with the code to finish and get one. 409 if a
+    verified account has the email. An unverified one is taken over: its
+    password and details are replaced, since whoever registered it hadn't
+    shown the address was theirs. A code goes out at most once a minute
+    (`expires_at` is that of the code already sent, if one just went). 503
+    if the email couldn't be sent; registering again retries."""
+    fields = payload.model_dump(exclude={"password"})
+    user = email_verification.unverified_user(session, payload.email)
+    if user is None:
+        user = User(**fields, password_hash=hash_password(payload.password))
+        session.add(user)
+        try:
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "Email is already registered") from None
+    else:
+        for name, value in fields.items():
+            setattr(user, name, value)
+        user.password_hash = hash_password(payload.password)
+    return _send_code(session, user, mailer, now)
+
+
+@router.post("/verify-email", response_model=TokenRead)
+def verify_email(payload: EmailVerificationRequest, session: SessionDep, now: Now) -> TokenRead:
+    """Finishes registering with the code that was emailed, and logs in.
+    Verifying puts their welcome credits on their balance (once per inbox,
+    even if an earlier account with it was deleted) and links the account to
+    any trips they were added to by email. A code works for 15 minutes and
+    for 5 wrong guesses; one 400 covers every reason it didn't work (send a
+    new one with POST /auth/resend-code)."""
+    user = email_verification.verify(session, payload.email, payload.code, now)
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong or has expired")
     return _issue_token(session, user)
 
 
+@router.post("/resend-code", status_code=status.HTTP_204_NO_CONTENT)
+def resend_code(payload: ResendCodeRequest, session: SessionDep, mailer: MailerDep, now: Now) -> None:
+    """Emails a new code to an account that hasn't verified its email (at
+    most once a minute). 204 whether or not there is one, so this doesn't
+    reveal which emails have accounts."""
+    user = email_verification.unverified_user(session, payload.email)
+    if user is not None:
+        _send_code(session, user, mailer, now)
+
+
 @router.post("/login", response_model=TokenRead)
-def login(payload: Credentials, session: SessionDep) -> TokenRead:
+def login(payload: Credentials, session: SessionDep, mailer: MailerDep, now: Now) -> TokenRead:
     """Log in with email and password and get a fresh bearer token (good for
     `access_token_ttl_days`). A wrong password and an unknown email return the
-    same 401, so the response never reveals whether an account exists."""
+    same 401, so the response never reveals whether an account exists. With
+    the right password but an email not yet verified it's a 403 with
+    `{"detail": {"message", "reason": "email_unverified", "email",
+    "expires_at"}}`, and a new code is sent (at most once a minute): go on
+    to POST /auth/verify-email."""
     user = session.scalar(select(User).where(User.email == payload.email))
     if not verify_password(payload.password, user.password_hash if user else None):
         # Same answer for an unknown email and a wrong password.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    if not user.is_verified:
+        sent = _send_code(session, user, mailer, now)
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {
+                "message": "Confirm your email to log in",
+                "reason": "email_unverified",
+                **sent.model_dump(mode="json"),
+            },
+        )
     return _issue_token(session, user)
 
 

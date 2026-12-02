@@ -1,0 +1,24 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+
+
+class EmailVerification(Base):
+    """The code last emailed to an unverified account, at most one per user.
+    Sending a new one replaces it; verifying deletes it."""
+
+    __tablename__ = "email_verifications"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # SHA-256 of the user id and the code; the code itself is only in the email.
+    code_hash: Mapped[str] = mapped_column(String(64))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Wrong guesses so far; at the limit the code stops working.
+    attempts: Mapped[int] = mapped_column(Integer, default=0)

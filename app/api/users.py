@@ -73,8 +73,10 @@ def delete_me(
 
 @router.get("", response_model=list[UserRead])
 def find_users(email: str, _: CurrentUser, session: SessionDep) -> list[User]:
-    """Exact-match lookup, for adding a companion to a trip by email."""
-    return list(session.scalars(select(User).where(User.email == email.lower())))
+    """Exact-match lookup, for adding a companion to a trip by email. Accounts
+    that haven't verified their email aren't found."""
+    found = select(User).where(User.email == email.lower(), User.email_verified_at.is_not(None))
+    return list(session.scalars(found))
 
 
 @router.get("/{user_id}", response_model=UserRead)

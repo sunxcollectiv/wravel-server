@@ -7,6 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # local, staging or prod; written by deploy/newenv.sh.
+    environment: str = "local"
     database_url: str = "postgresql+psycopg://wravel:wravel@127.0.0.1:4930/wravel"
     google_maps_api_key: str | None = None
     # Google forbids caching Place content beyond 30 days, so a cached photo
@@ -37,6 +39,11 @@ class Settings(BaseSettings):
     # server that guessed could quietly import another environment's mail, so
     # one that isn't told doesn't start. deploy/newenv.sh asks for it.
     trip_inboxes: str
+    # Who emails from this server (verification codes) come from, through
+    # Resend (RESEND_API_KEY), e.g. "Wravel <no-reply@wravel.app>". The domain
+    # must be verified for sending in Resend. Without it a local server logs
+    # the email instead of sending it, and any other refuses to register.
+    mail_from: str | None = None
     # Anthropic's Claude API. Used to parse forwarded travel confirmation
     # emails into structured trip items.
     anthropic_api_key: str | None = None
