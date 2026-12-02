@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.models import CreditEntry, User
+from app.security import canonical_email
 from app.services import pricing
 from app.services.pricing import Bracket, Schedule
 from tests.conftest import CUTOFF, FUTURE_TRIP, JAPAN_TRIP, PASSWORD, STARTING_CREDITS
@@ -65,6 +66,36 @@ def test_welcome_credits_are_once_per_email_even_after_deletion(client, credits_
     again = register("NEW@Example.com")
     assert credits_of(again) == {"balance_cents": 0, "entries": [], "next_cursor": None}
     assert credits_of(register("other@example.com"))["balance_cents"] == 2000
+
+
+def test_welcome_credits_are_once_per_inbox_not_per_alias(client, credits_of):
+    def balance(email):
+        body = {"email": email, "password": PASSWORD, "display_name": "New"}
+        registered = client.post("/auth/register", json=body)
+        assert registered.status_code == 201, registered.text
+        assert registered.json()["user"]["email"] == email.lower()  # kept as given
+        return credits_of({"Authorization": f"Bearer {registered.json()['token']}"})["balance_cents"]
+
+    assert balance("jane@example.com") == 2000
+    # Accounts, yes; more credits, no.
+    assert balance("jane+1@example.com") == 0
+    assert balance("Jane+wravel@Example.com") == 0
+    # Gmail ignores dots and answers to googlemail.com too.
+    assert balance("j.ane+x@gmail.com") == 2000
+    assert balance("jane@gmail.com") == 0
+    assert balance("JA.NE@googlemail.com") == 0
+    # Dots still count elsewhere, and so does the domain.
+    assert balance("j.ane@example.com") == 2000
+    assert balance("jane@example.org") == 2000
+
+
+def test_canonical_email():
+    assert canonical_email(" Jane+Trips@Example.COM ") == "jane@example.com"
+    assert canonical_email("j.a.n.e+a+b@googlemail.com") == "jane@gmail.com"
+    assert canonical_email("j.ane@example.com") == "j.ane@example.com"
+    # Nothing left once stripped: compare the address as it is.
+    assert canonical_email("+tag@example.com") == "+tag@example.com"
+    assert canonical_email("...@gmail.com") == "...@gmail.com"
 
 
 def test_no_welcome_credits_without_the_email_hash_key(client, credits_of, monkeypatch):
