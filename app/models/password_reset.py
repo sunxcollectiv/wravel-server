@@ -12,7 +12,8 @@ class PasswordReset(Base):
     how many it has been sent today. Sending a new link replaces the token;
     using it deletes the row."""
 
-    __tablename__ = "password_resets"
+    # "auth_" groups the account-security tables together in the database listing.
+    __tablename__ = "auth_password_resets"
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True

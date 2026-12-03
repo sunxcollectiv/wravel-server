@@ -12,7 +12,8 @@ class EmailVerification(Base):
     and how many codes and failed tries it has had today. Sending a new code
     replaces the code; verifying deletes the row."""
 
-    __tablename__ = "email_verifications"
+    # "auth_" groups the account-security tables together in the database listing.
+    __tablename__ = "auth_email_verifications"
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
