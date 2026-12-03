@@ -1,6 +1,7 @@
 from fastapi import Depends, FastAPI
 
 from app.api import (
+    app_links,
     admin,
     auth,
     credits,
@@ -64,6 +65,7 @@ app = FastAPI(
 )
 
 app.include_router(auth.router)
+app.include_router(app_links.router)  # links that open the apps
 app.include_router(users.router)
 app.include_router(trips.router)
 app.include_router(trip_items.router)

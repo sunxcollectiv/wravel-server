@@ -7,6 +7,11 @@
 #
 # Every value comes from .env, written by deploy/newenv.sh.
 
+# Pinned, not taken from the folder name: Compose would otherwise call a git
+# worktree (.claude/worktrees/<name>) its own project, with its own empty
+# pgdata volume and a clash over the wravel-db container name.
+name: wravel-server
+
 services:
   db:
     image: postgres:17

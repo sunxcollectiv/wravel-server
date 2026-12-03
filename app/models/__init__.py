@@ -2,6 +2,7 @@ from app.models.access_token import AccessToken
 from app.models.area import Area
 from app.models.area_photo import AreaPhoto
 from app.models.credit_entry import CreditEntry, CreditEntryKind
+from app.models.email_verification import EmailVerification
 from app.models.email_receipt import EmailReceipt, EmailReceiptStatus
 from app.models.image_receipt import ImageReceipt
 from app.models.notification import (
@@ -13,6 +14,7 @@ from app.models.notification import (
     PushDevice,
     PushPlatform,
 )
+from app.models.password_reset import PasswordReset
 from app.models.place import Place
 from app.models.service_token import ServiceToken
 from app.models.trip import Trip, TripDay, TripGroup, TripMember, TripRole
@@ -40,6 +42,7 @@ __all__ = [
     "CreditEntry",
     "CreditEntryKind",
     "EmailReceipt",
+    "EmailVerification",
     "EmailReceiptStatus",
     "ImageReceipt",
     "LodgingType",
@@ -47,6 +50,7 @@ __all__ = [
     "NotificationCategory",
     "NotificationChannel",
     "NotificationPreference",
+    "PasswordReset",
     "Place",
     "PushDevice",
     "PushPlatform",

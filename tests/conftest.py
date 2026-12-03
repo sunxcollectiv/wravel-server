@@ -36,6 +36,7 @@ from app.services.mail_extraction import (
     MailExtractor,
     get_mail_extractor,
 )
+from app.services.mailer import Mail, Mailer, MailNotSent, get_mailer
 from app.services.resend import ResendClient, ResendError, get_resend_client
 from app.services.unsplash import UnsplashClient, UnsplashPhoto, get_unsplash_client
 
@@ -280,6 +281,29 @@ def apns() -> FakeApns:
     return FakeApns()
 
 
+class FakeMailer(Mailer):
+    """Keeps what would have been emailed. Set `fail` to make sending fail."""
+
+    def __init__(self) -> None:
+        self.sent: list[Mail] = []
+        self.fail = False
+
+    def send(self, mail: Mail) -> None:
+        if self.fail:
+            raise MailNotSent("fake failure")
+        self.sent.append(mail)
+
+    def code_for(self, email: str) -> str:
+        """The code in the last email to `email`."""
+        mail = next(m for m in reversed(self.sent) if m.to == email.lower())
+        return mail.subject.split()[0]
+
+
+@pytest.fixture
+def mailer() -> FakeMailer:
+    return FakeMailer()
+
+
 class Clock:
     """The server's idea of "now", pinned so tests don't rot: set `now` to
     move it (e.g. past a trip's refund cutoff)."""
@@ -302,6 +326,7 @@ def client(
     resend: FakeResend,
     mail_extractor: FakeMailExtractor,
     image_extractor: FakeImageExtractor,
+    mailer: FakeMailer,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_session] = lambda: session
     app.dependency_overrides[get_now] = lambda: clock.now
@@ -310,6 +335,7 @@ def client(
     app.dependency_overrides[get_resend_client] = lambda: resend
     app.dependency_overrides[get_mail_extractor] = lambda: mail_extractor
     app.dependency_overrides[get_image_extractor] = lambda: image_extractor
+    app.dependency_overrides[get_mailer] = lambda: mailer
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
@@ -332,25 +358,35 @@ STARTING_CREDITS = 100_000
 
 
 @pytest.fixture
+def register(client: TestClient, mailer: FakeMailer) -> Callable[..., dict[str, Any]]:
+    """Registers through the API, verifying with the emailed code: the
+    TokenRead body. Keyword arguments override the registration fields."""
+
+    def _register(email: str, **fields: Any) -> dict[str, Any]:
+        body = {"email": email, "password": PASSWORD, "display_name": "New", **fields}
+        registered = client.post("/auth/register", json=body)
+        assert registered.status_code == 202, registered.text
+        verified = client.post(
+            "/auth/verify-email",
+            json={"email": email, "code": mailer.code_for(email), "password": body["password"]},
+        )
+        assert verified.status_code == 200, verified.text
+        return verified.json()
+
+    return _register
+
+
+@pytest.fixture
 def make_user(
-    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+    register: Callable[..., dict[str, Any]], session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[..., AuthHeaders]:
-    """Registers a user, with exactly `credits` to spend (no welcome credits),
-    and returns the auth headers for acting as them."""
+    """Registers and verifies a user, with exactly `credits` to spend (no
+    welcome credits), and returns the auth headers for acting as them."""
 
     def _make(name: str, *, credits: int = STARTING_CREDITS) -> AuthHeaders:
         with monkeypatch.context() as patch:
             patch.setattr(credits_service, "WELCOME_CREDITS_CENTS", 0)
-            response = client.post(
-                "/auth/register",
-                json={
-                    "email": f"{name}@example.com",
-                    "password": PASSWORD,
-                    "display_name": name.title(),
-                },
-            )
-        assert response.status_code == 201, response.text
-        body = response.json()
+            body = register(f"{name}@example.com", display_name=name.title())
         headers = AuthHeaders(Authorization=f"Bearer {body['token']}")
         headers.user_id = body["user"]["id"]
         headers.email = body["user"]["email"]

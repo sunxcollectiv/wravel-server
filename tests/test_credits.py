@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.models import CreditEntry, User
+from app.security import canonical_email
 from app.services import pricing
 from app.services.pricing import Bracket, Schedule
 from tests.conftest import CUTOFF, FUTURE_TRIP, JAPAN_TRIP, PASSWORD, STARTING_CREDITS
@@ -19,12 +20,10 @@ def _charges(credits_of, headers, kind):
 # --- where credits come from ---
 
 
-def test_registering_comes_with_welcome_credits(client, credits_of, session):
+def test_registering_comes_with_welcome_credits(client, credits_of, session, register):
     # Straight through the API: make_user leaves the welcome credits out.
     account = {"email": "new@example.com", "password": PASSWORD, "display_name": "New"}
-    registered = client.post("/auth/register", json=account)
-    assert registered.status_code == 201, registered.text
-    headers = {"Authorization": f"Bearer {registered.json()['token']}"}
+    headers = {"Authorization": f"Bearer {register(account['email'])['token']}"}
 
     ledger = credits_of(headers)
     assert ledger["balance_cents"] == 2000
@@ -44,14 +43,13 @@ def test_registering_comes_with_welcome_credits(client, credits_of, session):
     assert credits_of(headers)["balance_cents"] == 1200
 
 
-def test_welcome_credits_are_once_per_email_even_after_deletion(client, credits_of, session):
-    def register(email):
-        body = {"email": email, "password": PASSWORD, "display_name": "New"}
-        registered = client.post("/auth/register", json=body)
-        assert registered.status_code == 201, registered.text
-        return {"Authorization": f"Bearer {registered.json()['token']}"}
+def test_welcome_credits_are_once_per_email_even_after_deletion(
+    client, credits_of, session, register
+):
+    def headers(email):
+        return {"Authorization": f"Bearer {register(email)['token']}"}
 
-    first = register("new@example.com")
+    first = headers("new@example.com")
     assert credits_of(first)["balance_cents"] == 2000
     entry = session.scalars(select(CreditEntry)).one()
     assert "new@example.com" not in entry.external_id
@@ -62,17 +60,42 @@ def test_welcome_credits_are_once_per_email_even_after_deletion(client, credits_
     assert session.scalars(select(CreditEntry)).one().user_id is None
 
     # The address can be used again, whatever its case, but not for more credits.
-    again = register("NEW@Example.com")
+    again = headers("NEW@Example.com")
     assert credits_of(again) == {"balance_cents": 0, "entries": [], "next_cursor": None}
-    assert credits_of(register("other@example.com"))["balance_cents"] == 2000
+    assert credits_of(headers("other@example.com"))["balance_cents"] == 2000
 
 
-def test_no_welcome_credits_without_the_email_hash_key(client, credits_of, monkeypatch):
+def test_welcome_credits_are_once_per_inbox_not_per_alias(credits_of, register):
+    def balance(email):
+        registered = register(email)
+        assert registered["user"]["email"] == email.lower()  # kept as given
+        return credits_of({"Authorization": f"Bearer {registered['token']}"})["balance_cents"]
+
+    assert balance("jane@example.com") == 2000
+    # Accounts, yes; more credits, no.
+    assert balance("jane+1@example.com") == 0
+    assert balance("Jane+wravel@Example.com") == 0
+    # Gmail ignores dots and answers to googlemail.com too.
+    assert balance("j.ane+x@gmail.com") == 2000
+    assert balance("jane@gmail.com") == 0
+    assert balance("JA.NE@googlemail.com") == 0
+    # Dots still count elsewhere, and so does the domain.
+    assert balance("j.ane@example.com") == 2000
+    assert balance("jane@example.org") == 2000
+
+
+def test_canonical_email():
+    assert canonical_email(" Jane+Trips@Example.COM ") == "jane@example.com"
+    assert canonical_email("j.a.n.e+a+b@googlemail.com") == "jane@gmail.com"
+    assert canonical_email("j.ane@example.com") == "j.ane@example.com"
+    # Nothing left once stripped: compare the address as it is.
+    assert canonical_email("+tag@example.com") == "+tag@example.com"
+    assert canonical_email("...@gmail.com") == "...@gmail.com"
+
+
+def test_no_welcome_credits_without_the_email_hash_key(credits_of, monkeypatch, register):
     monkeypatch.setattr(get_settings(), "email_hash_key", None)
-    account = {"email": "new@example.com", "password": PASSWORD, "display_name": "New"}
-    registered = client.post("/auth/register", json=account)
-    assert registered.status_code == 201, registered.text
-    headers = {"Authorization": f"Bearer {registered.json()['token']}"}
+    headers = {"Authorization": f"Bearer {register('new@example.com')['token']}"}
     assert credits_of(headers)["balance_cents"] == 0
 
 

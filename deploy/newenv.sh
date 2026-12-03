@@ -113,6 +113,21 @@ if [[ "$TRIP_INBOXES" != *@* ]]; then
     exit 1
 fi
 
+# Verification codes go out through Resend from this address, whose domain
+# must be verified for sending there. Left blank locally, the server logs each
+# email instead; a server without it can't register anyone.
+if (( SERVER )); then MAIL_FROM_DEFAULT="Wravel <no-reply@wravel.app>"; else MAIL_FROM_DEFAULT=""; fi
+ask MAIL_FROM "Sender of the server's emails, e.g. Wravel <no-reply@wravel.app>" "$MAIL_FROM_DEFAULT"
+# Links in emails (password resets) point at this server, and the apps open
+# them; it must be the address phones use, over https on a server.
+case "$ENV_NAME" in
+    prod)  PUBLIC_URL_DEFAULT="https://api.wravel.app" ;;
+    local) PUBLIC_URL_DEFAULT="http://127.0.0.1:4830" ;;
+    *)     PUBLIC_URL_DEFAULT="" ;;
+esac
+ask PUBLIC_URL "This server's public address, e.g. https://api.wravel.app" "$PUBLIC_URL_DEFAULT"
+ask ANDROID_CERT_FINGERPRINTS "SHA-256 fingerprints of the Android app's signing certificates, comma-separated (Play Console, App integrity)"
+
 ask APNS_KEY_ID  "APNs key id"
 ask APNS_TEAM_ID "Apple team id"
 APNS_PRIVATE_KEY="${APNS_PRIVATE_KEY:-$(old APNS_PRIVATE_KEY)}"
@@ -201,6 +216,12 @@ umask 077
     line RESEND_WEBHOOK_SECRET "$RESEND_WEBHOOK_SECRET"
     echo "# The inbox this environment takes forwarded mail for; other mail is skipped"
     line TRIP_INBOXES "$TRIP_INBOXES"
+    echo "# Sender of verification codes (through Resend). Blank locally: they are logged"
+    line MAIL_FROM "$MAIL_FROM"
+    echo "# This server's public address: links in emails point here and open the apps"
+    line PUBLIC_URL "$PUBLIC_URL"
+    echo "# Android App Links: the app's signing certificate fingerprints (SHA-256)"
+    line ANDROID_CERT_FINGERPRINTS "$ANDROID_CERT_FINGERPRINTS"
     echo
     echo "# --- Apple push notifications --------------------------------------------"
     line APNS_KEY_ID "$APNS_KEY_ID"

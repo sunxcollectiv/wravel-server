@@ -1,4 +1,6 @@
-from sqlalchemy import String
+from datetime import datetime
+
+from sqlalchemy import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -13,3 +15,12 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str] = mapped_column(String(120))
     avatar_url: Mapped[str | None] = mapped_column(String(2048))
+    # When they proved the address is theirs (POST /auth/verify-email). Until
+    # then they can't log in, nobody finds them by email, and they hold no
+    # trip invitations or welcome credits: registering again with the same
+    # email replaces the account's details, since anyone could have typed it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def is_verified(self) -> bool:
+        return self.email_verified_at is not None

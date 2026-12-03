@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import CreditEntry, CreditEntryKind, Trip, TripMember, User
-from app.security import email_hash
+from app.security import canonical_email, email_hash
 from app.services.pricing import Quote, quote, trip_days
 
 if TYPE_CHECKING:
@@ -288,10 +288,11 @@ def grant(
 
 
 def grant_welcome(session: Session, user: User) -> None:
-    """The credits a new account starts with, once per email ever. The row is
-    marked with a keyed hash of the email, and rows outlive their account, so
-    deleting an account and registering again gives no more. (The hash, not
-    the email: a deleted account's address isn't kept.)"""
+    """The credits a new account starts with, once per inbox ever. The row is
+    marked with a keyed hash of the canonical email (so jane+1@ and jane+2@
+    count as jane@), and rows outlive their account, so deleting an account
+    and registering again gives no more. (The hash, not the email: a deleted
+    account's address isn't kept.)"""
     if not WELCOME_CREDITS_CENTS:
         return
     key = get_settings().email_hash_key
@@ -304,7 +305,7 @@ def grant_welcome(session: Session, user: User) -> None:
             user.id,
             WELCOME_CREDITS_CENTS,
             description="Welcome credits",
-            external_id=f"welcome:{email_hash(user.email, key)}",
+            external_id=f"welcome:{email_hash(canonical_email(user.email), key)}",
         )
     except DuplicateExternalId:
         logger.info("User %s's email has had its welcome credits before", user.id)

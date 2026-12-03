@@ -44,7 +44,9 @@ def resolve_sender(session: Session, raw_from: str | None) -> User | None:
     addr = extract_sender_email(raw_from)
     if addr is None:
         return None
-    return session.scalar(select(User).where(User.email == addr))
+    return session.scalar(
+        select(User).where(User.email == addr, User.email_verified_at.is_not(None))
+    )
 
 
 def _parse_received_at(value: Any) -> datetime | None:
