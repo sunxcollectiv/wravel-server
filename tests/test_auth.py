@@ -199,6 +199,23 @@ def test_registering_after_the_owner_doesnt_take_their_account(client, mailer, c
     assert client.post("/auth/login", json=attacker).status_code == 401
 
 
+def test_registering_again_within_a_minute_saves_the_new_details(client, mailer, session):
+    # Say a typo'd password, so they go back and register again straight away.
+    client.post("/auth/register", json={**SUN, "display_name": "Typo"})
+    again = {**SUN, "password": "what they meant to type", "display_name": "Sun"}
+    assert client.post("/auth/register", json=again).status_code == 202
+    # A request's uncommitted changes don't outlive it in production; the
+    # test session would otherwise keep them for the next request.
+    session.rollback()
+
+    # No new email inside the minute: the first code stands, for the new password.
+    [mail] = mailer.sent
+    code = mailer.code_for("sun@example.com")
+    verified = _verify(client, code, password="what they meant to type")
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["user"]["display_name"] == "Sun"
+
+
 def test_a_failed_email_can_be_retried(client, mailer):
     mailer.fail = True
     assert client.post("/auth/register", json=SUN).status_code == 503

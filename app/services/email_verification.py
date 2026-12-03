@@ -41,6 +41,9 @@ def send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> Em
     code, so asking again sends one straight away."""
     current = session.get(EmailVerification, user.id)
     if current is not None and now - current.sent_at < RESEND_AFTER:
+        # Still commits: registering again inside the minute changes the
+        # account's password and details, and those must be kept.
+        session.commit()
         return current
     code = f"{secrets.randbelow(10**6):06d}"
     if current is None:
