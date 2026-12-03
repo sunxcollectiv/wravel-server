@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -13,17 +14,20 @@ from app.models import AccessToken, User
 from app.schemas import (
     Credentials,
     EmailVerificationRequest,
+    ForgotPasswordRequest,
+    PasswordResetRequest,
     ResendCodeRequest,
     TokenRead,
     UserCreate,
     VerificationSent,
 )
 from app.security import hash_password, hash_token, new_token, verify_password
-from app.services import email_verification
-from app.services.email_verification import TooManyTries
+from app.services import email_verification, mail_templates, password_reset
+from app.services.email_limits import TooManyTries
 from app.services.mailer import Mailer, MailNotSent, get_mailer
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 
 def _issue_token(session: Session, user: User) -> TokenRead:
@@ -161,6 +165,47 @@ def login(payload: Credentials, session: SessionDep, mailer: MailerDep, now: Now
                 **sent.model_dump(mode="json"),
             },
         )
+    return _issue_token(session, user)
+
+
+@router.post("/forgot-password", status_code=status.HTTP_204_NO_CONTENT)
+def forgot_password(
+    payload: ForgotPasswordRequest, session: SessionDep, mailer: MailerDep, now: Now
+) -> None:
+    """Emails a link that opens the app to choose a new password (POST
+    /auth/reset-password with the token from it). 204 whether or not the
+    email has an account, so this doesn't reveal which do; an account that
+    hasn't verified its email gets nothing (registering again replaces its
+    password). At most one link a minute and 10 a day; past that, nothing is
+    sent and it's still a 204. 503 if the email couldn't be sent."""
+    try:
+        password_reset.send_link(session, payload.email, mailer, now)
+    except TooManyTries:
+        pass
+    except MailNotSent:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Couldn't send the reset email"
+        ) from None
+
+
+@router.post("/reset-password", response_model=TokenRead)
+def reset_password(
+    payload: PasswordResetRequest, session: SessionDep, mailer: MailerDep, now: Now
+) -> TokenRead:
+    """Sets a new password with the token from a reset link, and logs in.
+    The link works once, for 30 minutes, and only the latest one sent works.
+    Every other device is signed out and stops getting pushes (register this
+    one again), and the account is emailed that its password changed. 400 if the link is used up, expired or unknown."""
+    user = password_reset.reset(session, payload.token, payload.password, now)
+    if user is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This reset link has expired or was already used. Ask for a new one.",
+        )
+    try:
+        mailer.send(mail_templates.password_changed(user.email))
+    except MailNotSent:
+        logger.warning("Couldn't tell user %s their password was changed", user.id)
     return _issue_token(session, user)
 
 

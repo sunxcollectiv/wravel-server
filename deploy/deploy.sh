@@ -41,6 +41,12 @@ if ! grep -q '^MAIL_FROM=.' .env || ! grep -q '^RESEND_API_KEY=.' .env; then
     exit 1
 fi
 
+# Without it, reset links would point at the local default and go nowhere.
+if ! grep -q '^PUBLIC_URL=https://.' .env; then
+    echo ".env in $PWD needs PUBLIC_URL (https://...) -- re-run deploy/newenv.sh <staging|prod> --force" >&2
+    exit 1
+fi
+
 # --ff-only: the server checkout is not a place to make edits, and if it has
 # diverged from origin this stops rather than quietly merging.
 git pull --ff-only --quiet

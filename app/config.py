@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     # must be verified for sending in Resend. Without it a local server logs
     # the email instead of sending it, and any other refuses to register.
     mail_from: str | None = None
+    # This server's address as phones reach it, e.g. https://api.wravel.app.
+    # Links in emails (password resets) point here, and the apps open them
+    # through the files under /.well-known (app/api/app_links.py).
+    public_url: str = "http://127.0.0.1:4830"
+    # Android App Links: the SHA-256 fingerprints of the app's signing
+    # certificates (Play Console, App integrity), comma-separated. Without
+    # them Android opens reset links in the browser instead of the app.
+    android_cert_fingerprints: str | None = None
     # Anthropic's Claude API. Used to parse forwarded travel confirmation
     # emails into structured trip items.
     anthropic_api_key: str | None = None
@@ -62,6 +70,9 @@ class Settings(BaseSettings):
     # With no key, pushes are skipped and the inbox works as before.
     apns_key_id: str | None = None
     apns_team_id: str | None = None
+    # The Apple developer team the app belongs to; iOS opens reset links in
+    # the app only for this team's app (apple-app-site-association).
+    apple_team_id: str = "D5AQ745Q3D"
     apns_private_key: str | None = None
     apns_key_path: str | None = None
     # The app's bundle id.

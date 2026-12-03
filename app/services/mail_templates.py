@@ -84,3 +84,63 @@ def verification_code(to: str, code: str, minutes: int) -> Mail:
         body=body,
     )
     return Mail(to=to, subject=subject, text=text, html=html)
+
+
+def _button(label: str, href: str) -> str:
+    """A link styled as a button, built from a table so Outlook draws it."""
+    return f"""<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
+<tr><td align="center" style="background:{RUST};border-radius:10px;">
+<a href="{escape(href)}" style="display:inline-block;padding:14px 28px;font-family:{FONT};font-size:16px;font-weight:600;color:{CREAM};text-decoration:none;">{escape(label)}</a>
+</td></tr>
+</table>"""
+
+
+def password_reset(to: str, link: str, minutes: int) -> Mail:
+    """The link that opens the app's new-password screen. Spelled out under
+    the button too, for mail apps that won't follow a styled link."""
+    ignore = (
+        "If you didn’t ask to reset your password, you can ignore this email. "
+        "Your password stays the same."
+    )
+    text = (
+        f"Someone asked to reset the password for your Wravel account.\n\n"
+        f"Open this link on the phone where Wravel is installed to choose a new one:\n\n"
+        f"{link}\n\n"
+        f"It works once, for {minutes} minutes.\n\n"
+        f"{ignore}\n\n"
+        f"— Wravel\n"
+    )
+    body = f"""<h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;font-weight:700;color:{INK};">Reset your password</h1>
+<p style="margin:0 0 24px;">Tap the button on the phone where Wravel is installed to choose a new password.</p>
+{_button("Reset password", link)}
+<p style="margin:24px 0 0;">The link works once, for {minutes} minutes.</p>
+<p style="margin:16px 0 0;font-size:14px;color:{MUTED};">{escape(ignore)}</p>
+<p style="margin:16px 0 0;font-size:12px;color:{MUTED};word-break:break-all;">If the button doesn’t work, open this link: <a href="{escape(link)}" style="color:{RUST};">{escape(link)}</a></p>"""
+    html = _layout(
+        title="Reset your password",
+        preheader=f"Choose a new password for Wravel. The link works for {minutes} minutes.",
+        body=body,
+    )
+    return Mail(to=to, subject="Reset your Wravel password", text=text, html=html)
+
+
+def password_changed(to: str) -> Mail:
+    """Sent after a reset, so someone whose inbox was used without them
+    finds out."""
+    warning = (
+        "If you didn’t do this, reset your password again from the Wravel app "
+        "straight away, and change your email password too."
+    )
+    text = (
+        f"The password for your Wravel account was just changed, and every device "
+        f"was signed out.\n\n{warning}\n\n— Wravel\n"
+    )
+    body = f"""<h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;font-weight:700;color:{INK};">Your password was changed</h1>
+<p style="margin:0 0 16px;">The password for your Wravel account was just changed, and every device was signed out.</p>
+<p style="margin:0;font-size:14px;color:{MUTED};">{escape(warning)}</p>"""
+    html = _layout(
+        title="Your password was changed",
+        preheader="The password for your Wravel account was just changed.",
+        body=body,
+    )
+    return Mail(to=to, subject="Your Wravel password was changed", text=text, html=html)

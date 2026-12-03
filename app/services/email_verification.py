@@ -14,38 +14,18 @@ from sqlalchemy.orm import Session
 from app.models import EmailVerification, TripMember, User
 from app.security import verify_password
 from app.services import credits, mail_templates
+from app.services.email_limits import RESEND_AFTER, TooManyTries, restart_day, retry_at
 from app.services.mailer import Mailer, MailNotSent
 
 CODE_TTL = timedelta(minutes=15)
-# A new code is only sent this long after the last, so registering or asking
-# again can't be used to flood someone's inbox.
-RESEND_AFTER = timedelta(seconds=60)
 # Failed tries before a code stops working (a new one has to be sent).
 MAX_ATTEMPTS = 5
-# Per account, in a window that restarts a day after it began. New codes
-# would otherwise buy more guesses without end (a code a minute, 5 tries
-# each); with these, a 6-digit code is guessed with odds of 1 in 50,000 a
-# day. The codes cap also keeps one address from being sent too many.
-DAILY_WINDOW = timedelta(days=1)
+# Per account per day (email_limits.DAILY_WINDOW). New codes would otherwise
+# buy more guesses without end (a code a minute, 5 tries each); with these,
+# a 6-digit code is guessed with odds of 1 in 50,000 a day. The codes cap
+# also keeps one address from being sent too many.
 MAX_CODES_PER_DAY = 10
 MAX_FAILED_TRIES_PER_DAY = 20
-
-
-class TooManyTries(Exception):
-    """A daily limit is reached: no more codes, or no more tries, until
-    `retry_at`."""
-
-    def __init__(self, message: str, retry_at: datetime) -> None:
-        super().__init__(message)
-        self.retry_at = retry_at
-
-
-def _today(pending: EmailVerification, now: datetime) -> None:
-    """Starts a new daily window if the last one is over."""
-    if now - pending.window_started_at >= DAILY_WINDOW:
-        pending.window_started_at = now
-        pending.codes_sent = 0
-        pending.failed_tries = 0
 
 
 def _code_hash(user: User, code: str) -> str:
@@ -77,13 +57,10 @@ def send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> Em
         )
         session.add(current)
     else:
-        _today(current, now)
+        restart_day(current, now, "codes_sent", "failed_tries")
     if current.codes_sent >= MAX_CODES_PER_DAY:
         session.commit()
-        raise TooManyTries(
-            "Too many codes have been sent to this address today",
-            current.window_started_at + DAILY_WINDOW,
-        )
+        raise TooManyTries("Too many codes have been sent to this address today", retry_at(current))
     code = f"{secrets.randbelow(10**6):06d}"
     current.code_hash = _code_hash(user, code)
     current.sent_at = now
@@ -126,13 +103,10 @@ def verify(
     pending = session.get(EmailVerification, user.id) if user else None
     if user is None or pending is None:
         return None
-    _today(pending, now)
+    restart_day(pending, now, "codes_sent", "failed_tries")
     if pending.failed_tries >= MAX_FAILED_TRIES_PER_DAY:
         session.commit()
-        raise TooManyTries(
-            "Too many tries with this address today",
-            pending.window_started_at + DAILY_WINDOW,
-        )
+        raise TooManyTries("Too many tries with this address today", retry_at(pending))
     if now >= pending.expires_at or pending.attempts >= MAX_ATTEMPTS:
         session.commit()
         return None

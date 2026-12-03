@@ -357,6 +357,9 @@ switched off.
 | `UNSPLASH_ACCESS_KEY` | Fetching area cover photos |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID` | Parsing forwarded emails and screenshots into trip items |
 | `RESEND_API_KEY` | Retrieving forwarded travel-confirmation emails, and sending verification codes |
+| `PUBLIC_URL` | This server's address as phones reach it, e.g. `https://api.wravel.app`. Links in emails (password resets) point here. Defaults to the local server; `deploy.sh` refuses to run without an `https://` one |
+| `ANDROID_CERT_FINGERPRINTS` | SHA-256 fingerprints of the Android app's signing certificates, comma-separated (Play Console, App integrity). Served in `/.well-known/assetlinks.json` so Android opens reset links in the app; without them they open in the browser |
+| `APPLE_TEAM_ID` | The app's Apple developer team, `D5AQ745Q3D` (the default). Leave it unset. Served, with `APNS_TOPIC`, in `/.well-known/apple-app-site-association` so iOS opens reset links in the app |
 | `MAIL_FROM` | Who the server's emails (verification codes) come from, e.g. `Wravel <no-reply@wravel.app>`. Its domain must be verified for sending in Resend. Without it a local server logs each email, code included, instead of sending it; any other server answers registration with a 503, and `deploy.sh` refuses to run without it and `RESEND_API_KEY` |
 | `RESEND_WEBHOOK_SECRET` | Accepting Resend's `email.received` webhook at `POST /webhooks/resend` (the webhook's signing secret, `whsec_...`). Without it the route answers 503 |
 | `TRIP_INBOXES` | The inbox addresses this server takes forwarded mail for, comma-separated; mail sent anywhere else is skipped. Required, with no default anywhere: the server does not start without it, and `newenv.sh` asks for it and writes nothing if it gets none. For example `trips@wravel.app,trip@wravel.app` in production and `trips@dev.wravel.app,trip@dev.wravel.app` on a dev server |
@@ -392,6 +395,31 @@ first. Logging in before verifying is a 403 with
 `reason: "email_unverified"`, and sends a new code. Until it is verified an
 account can't be found by email, added to a trip, or matched as the sender of
 forwarded mail. Accounts from before verification existed count as verified.
+
+### Forgotten passwords
+
+There's no code to type: the reset email holds a link that opens the app.
+
+1. `POST /auth/forgot-password {email}` emails a link,
+   `<PUBLIC_URL>/reset-password#token=...`. It always answers 204, so it doesn't
+   reveal who has an account; only verified accounts get an email (an
+   unverified one registers again instead). At most one a minute and 10 a day.
+2. The app opens on that link and asks for a new password, then
+   `POST /auth/reset-password {token, password}` sets it and returns a token,
+   like logging in. Every other device is signed out and stops getting
+   pushes, and the account is emailed that its password changed. A link works once, for 30 minutes, and
+   only the latest one sent works.
+
+The apps open the link because this server serves what iOS and Android check
+for: `/.well-known/apple-app-site-association` (Universal Links) and
+`/.well-known/assetlinks.json` (App Links, once `ANDROID_CERT_FINGERPRINTS` is
+set). If the link opens in a browser anyway (no app, a computer, or a mail app
+that sends links through a redirect), `/reset-password` shows a page with an
+"Open in Wravel" button that hands the token to the app as
+`wravel://reset-password#token=...`. Nothing can be reset in the browser. The
+token is after the `#`, so a browser never sends it to the server or its logs.
+Keep click tracking off for the sending domain in Resend: rewritten links don't
+open the app.
 
 ## Forwarded email
 

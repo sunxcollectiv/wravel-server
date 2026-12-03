@@ -14,6 +14,7 @@ from app.models.notification import (
     PushDevice,
     PushPlatform,
 )
+from app.models.password_reset import PasswordReset
 from app.models.place import Place
 from app.models.service_token import ServiceToken
 from app.models.trip import Trip, TripDay, TripGroup, TripMember, TripRole
@@ -49,6 +50,7 @@ __all__ = [
     "NotificationCategory",
     "NotificationChannel",
     "NotificationPreference",
+    "PasswordReset",
     "Place",
     "PushDevice",
     "PushPlatform",

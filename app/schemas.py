@@ -175,6 +175,16 @@ class ResendCodeRequest(BaseModel):
     email: Email
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: Email
+
+
+class PasswordResetRequest(BaseModel):
+    # From the emailed link, after "#token=".
+    token: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+
+
 class VerificationSent(BaseModel):
     """A code is on its way to `email`, good until `expires_at`."""
 
