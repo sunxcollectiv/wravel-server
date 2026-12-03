@@ -140,6 +140,73 @@ def test_codes_stop_working_after_five_wrong_guesses(client, mailer, clock):
     assert _verify(client, mailer.code_for("sun@example.com")).status_code == 200
 
 
+def test_ten_codes_a_day_at_most(client, mailer, clock, session):
+    client.post("/auth/register", json=SUN)
+    resend = {"email": "sun@example.com"}
+    for _ in range(9):
+        clock.now += timedelta(minutes=1)
+        assert client.post("/auth/resend-code", json=resend).status_code == 204
+    assert len(mailer.sent) == 10
+
+    # Asking again sends nothing and still says nothing.
+    clock.now += timedelta(minutes=1)
+    assert client.post("/auth/resend-code", json=resend).status_code == 204
+    assert len(mailer.sent) == 10
+    # Registering again is told, in words old apps show as they are, and
+    # its new details are still saved.
+    again = client.post("/auth/register", json={**SUN, "password": "a newer password"})
+    assert again.status_code == 429
+    assert again.json()["detail"] == (
+        "Too many codes have been sent to this address today. Try again in 24 hours."
+    )
+    assert int(again.headers["Retry-After"]) == 24 * 3600 - 10 * 60
+    session.rollback()  # as at the end of a request: only what was committed
+    newer = {"email": "sun@example.com", "password": "a newer password"}
+    assert client.post("/auth/login", json=newer).status_code == 429
+
+    # A day after the first code, codes go out again.
+    clock.now += timedelta(days=1)
+    assert client.post("/auth/resend-code", json=resend).status_code == 204
+    assert len(mailer.sent) == 11
+    code = mailer.code_for("sun@example.com")
+    assert _verify(client, code, password="a newer password").status_code == 200
+
+
+def test_new_codes_dont_buy_more_than_twenty_tries_a_day(client, mailer, clock):
+    client.post("/auth/register", json=SUN)
+
+    def wrong(code):
+        return f"{(int(code) + 1) % 10**6:06d}"
+
+    for _ in range(4):
+        code = mailer.code_for("sun@example.com")
+        for _ in range(5):
+            assert _verify(client, wrong(code)).status_code == 400
+        clock.now += timedelta(minutes=1)
+        client.post("/auth/resend-code", json={"email": "sun@example.com"})
+
+    # Twenty failed tries: even the right code and password wait for the day.
+    locked = _verify(client, mailer.code_for("sun@example.com"))
+    assert locked.status_code == 429
+    assert locked.json()["detail"].startswith("Too many tries with this address today.")
+    assert "Retry-After" in locked.headers
+
+    clock.now += timedelta(days=1)
+    client.post("/auth/resend-code", json={"email": "sun@example.com"})
+    assert _verify(client, mailer.code_for("sun@example.com")).status_code == 200
+
+
+def test_an_email_that_fails_doesnt_count_against_the_day(client, mailer, session):
+    mailer.fail = True
+    for _ in range(12):
+        assert client.post("/auth/register", json=SUN).status_code == 503
+    pending = session.scalar(select(EmailVerification))
+    assert pending.codes_sent == 0
+    mailer.fail = False
+    assert client.post("/auth/register", json=SUN).status_code == 202
+    assert _verify(client, mailer.code_for("sun@example.com")).status_code == 200
+
+
 def test_resending_is_limited_and_reveals_nothing(client, mailer, clock, register):
     client.post("/auth/register", json=SUN)
     resend = {"email": "sun@example.com"}

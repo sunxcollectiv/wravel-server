@@ -8,8 +8,9 @@ from app.db import Base
 
 
 class EmailVerification(Base):
-    """The code last emailed to an unverified account, at most one per user.
-    Sending a new one replaces it; verifying deletes it."""
+    """The code last emailed to an unverified account, at most one per user,
+    and how many codes and failed tries it has had today. Sending a new code
+    replaces the code; verifying deletes the row."""
 
     __tablename__ = "email_verifications"
 
@@ -20,5 +21,11 @@ class EmailVerification(Base):
     code_hash: Mapped[str] = mapped_column(String(64))
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # Wrong guesses so far; at the limit the code stops working.
+    # Failed tries at this code; at the limit the code stops working.
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # Daily limits across every code the account is sent, so asking for new
+    # codes can't buy more guesses: counted from window_started_at, and
+    # restarted a day after it. Kept when the account is registered again.
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    codes_sent: Mapped[int] = mapped_column(Integer, default=0)
+    failed_tries: Mapped[int] = mapped_column(Integer, default=0)

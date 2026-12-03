@@ -1,3 +1,4 @@
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -19,6 +20,7 @@ from app.schemas import (
 )
 from app.security import hash_password, hash_token, new_token, verify_password
 from app.services import email_verification
+from app.services.email_verification import TooManyTries
 from app.services.mailer import Mailer, MailNotSent, get_mailer
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -39,6 +41,18 @@ def _issue_token(session: Session, user: User) -> TokenRead:
 MailerDep = Annotated[Mailer, Depends(get_mailer)]
 
 
+def _too_many(exc: TooManyTries, now: datetime) -> HTTPException:
+    """429 with a sentence the apps can show as it is, and Retry-After."""
+    seconds = max(1, math.ceil((exc.retry_at - now).total_seconds()))
+    hours = math.ceil(seconds / 3600)
+    wait = "an hour" if hours == 1 else f"{hours} hours"
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        f"{exc}. Try again in {wait}.",
+        headers={"Retry-After": str(seconds)},
+    )
+
+
 def _send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> VerificationSent:
     try:
         pending = email_verification.send_code(session, user, mailer, now)
@@ -46,6 +60,8 @@ def _send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> V
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Couldn't send the verification email"
         ) from None
+    except TooManyTries as exc:
+        raise _too_many(exc, now) from None
     return VerificationSent(email=user.email, expires_at=pending.expires_at)
 
 
@@ -58,8 +74,10 @@ def register(
     verified account has the email. An unverified one is taken over: its
     password and details are replaced, since whoever registered it hadn't
     shown the address was theirs. A code goes out at most once a minute
-    (`expires_at` is that of the code already sent, if one just went). 503
-    if the email couldn't be sent; registering again retries."""
+    (`expires_at` is that of the code already sent, if one just went), and
+    at most 10 a day: then it's a 429 with Retry-After, and the details are
+    still saved. 503 if the email couldn't be sent; registering again
+    retries."""
     fields = payload.model_dump(exclude={"password"})
     user = email_verification.unverified_user(session, payload.email)
     if user is None:
@@ -87,8 +105,14 @@ def verify_email(payload: EmailVerificationRequest, session: SessionDep, now: No
     deleted) and links the account to any trips they were added to by email.
     A code works for 15 minutes and for 5 failed tries; one 400 covers every
     reason it didn't work (send a new one with POST /auth/resend-code, or
-    register again)."""
-    user = email_verification.verify(session, payload.email, payload.code, payload.password, now)
+    register again). After 20 failed tries in a day, across codes, it's a
+    429 with Retry-After until the day is up."""
+    try:
+        user = email_verification.verify(
+            session, payload.email, payload.code, payload.password, now
+        )
+    except TooManyTries as exc:
+        raise _too_many(exc, now) from None
     if user is None:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -100,11 +124,18 @@ def verify_email(payload: EmailVerificationRequest, session: SessionDep, now: No
 @router.post("/resend-code", status_code=status.HTTP_204_NO_CONTENT)
 def resend_code(payload: ResendCodeRequest, session: SessionDep, mailer: MailerDep, now: Now) -> None:
     """Emails a new code to an account that hasn't verified its email (at
-    most once a minute). 204 whether or not there is one, so this doesn't
-    reveal which emails have accounts."""
+    most once a minute, and 10 times a day). 204 whether or not there is one
+    or a code went out, so this doesn't reveal which emails have accounts."""
     user = email_verification.unverified_user(session, payload.email)
     if user is not None:
-        _send_code(session, user, mailer, now)
+        try:
+            email_verification.send_code(session, user, mailer, now)
+        except TooManyTries:
+            pass
+        except MailNotSent:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Couldn't send the verification email"
+            ) from None
 
 
 @router.post("/login", response_model=TokenRead)
@@ -115,7 +146,7 @@ def login(payload: Credentials, session: SessionDep, mailer: MailerDep, now: Now
     the right password but an email not yet verified it's a 403 with
     `{"detail": {"message", "reason": "email_unverified", "email",
     "expires_at"}}`, and a new code is sent (at most once a minute): go on
-    to POST /auth/verify-email."""
+    to POST /auth/verify-email. Past the day's 10 codes it's a 429 instead."""
     user = session.scalar(select(User).where(User.email == payload.email))
     if not verify_password(payload.password, user.password_hash if user else None):
         # Same answer for an unknown email and a wrong password.

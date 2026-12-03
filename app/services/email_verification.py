@@ -20,8 +20,32 @@ CODE_TTL = timedelta(minutes=15)
 # A new code is only sent this long after the last, so registering or asking
 # again can't be used to flood someone's inbox.
 RESEND_AFTER = timedelta(seconds=60)
-# Wrong guesses before a code stops working (a new one has to be sent).
+# Failed tries before a code stops working (a new one has to be sent).
 MAX_ATTEMPTS = 5
+# Per account, in a window that restarts a day after it began. New codes
+# would otherwise buy more guesses without end (a code a minute, 5 tries
+# each); with these, a 6-digit code is guessed with odds of 1 in 50,000 a
+# day. The codes cap also keeps one address from being sent too many.
+DAILY_WINDOW = timedelta(days=1)
+MAX_CODES_PER_DAY = 10
+MAX_FAILED_TRIES_PER_DAY = 20
+
+
+class TooManyTries(Exception):
+    """A daily limit is reached: no more codes, or no more tries, until
+    `retry_at`."""
+
+    def __init__(self, message: str, retry_at: datetime) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
+def _today(pending: EmailVerification, now: datetime) -> None:
+    """Starts a new daily window if the last one is over."""
+    if now - pending.window_started_at >= DAILY_WINDOW:
+        pending.window_started_at = now
+        pending.codes_sent = 0
+        pending.failed_tries = 0
 
 
 def _code_hash(user: User, code: str) -> str:
@@ -37,28 +61,44 @@ def unverified_user(session: Session, email: str) -> User | None:
 def send_code(session: Session, user: User, mailer: Mailer, now: datetime) -> EmailVerification:
     """Emails the account a new code, replacing any earlier one, unless one
     went out in the last RESEND_AFTER (then that one stands, unsent again).
-    Commits. Raises MailNotSent if the email couldn't be sent, leaving no
-    code, so asking again sends one straight away."""
+    Commits, the account's own changes included, even when it sends nothing.
+    Raises TooManyTries past MAX_CODES_PER_DAY, and MailNotSent if the email
+    couldn't be sent, leaving no working code and not counting it, so asking
+    again sends one straight away."""
     current = session.get(EmailVerification, user.id)
     if current is not None and now - current.sent_at < RESEND_AFTER:
-        # Still commits: registering again inside the minute changes the
-        # account's password and details, and those must be kept.
+        # Registering again inside the minute changes the account's password
+        # and details, and those must be kept.
         session.commit()
         return current
-    code = f"{secrets.randbelow(10**6):06d}"
     if current is None:
-        current = EmailVerification(user_id=user.id)
+        current = EmailVerification(
+            user_id=user.id, window_started_at=now, codes_sent=0, failed_tries=0
+        )
         session.add(current)
+    else:
+        _today(current, now)
+    if current.codes_sent >= MAX_CODES_PER_DAY:
+        session.commit()
+        raise TooManyTries(
+            "Too many codes have been sent to this address today",
+            current.window_started_at + DAILY_WINDOW,
+        )
+    code = f"{secrets.randbelow(10**6):06d}"
     current.code_hash = _code_hash(user, code)
     current.sent_at = now
     current.expires_at = now + CODE_TTL
     current.attempts = 0
+    current.codes_sent += 1
     session.commit()
     mail = mail_templates.verification_code(user.email, code, int(CODE_TTL.total_seconds() // 60))
     try:
         mailer.send(mail)
     except MailNotSent:
-        session.delete(current)
+        # Kept, for its daily counts, with a code that no longer works.
+        current.expires_at = now
+        current.sent_at = now - RESEND_AFTER
+        current.codes_sent -= 1
         session.commit()
         raise
     return current
@@ -69,10 +109,12 @@ def verify(
 ) -> User | None:
     """The account, now verified, if `code` is the one last sent to `email`,
     still good, and `password` is the account's; None otherwise (unknown
-    email, already verified, no code, expired, too many failed tries, wrong
-    code or wrong password). Verifying links the account to trips it was
-    invited to by email and grants its welcome credits. Commits either way:
-    a failed try counts against the code.
+    email, already verified, no code, expired, too many failed tries at it,
+    wrong code or wrong password). Raises TooManyTries, without checking
+    anything, once the account has had MAX_FAILED_TRIES_PER_DAY. Verifying
+    links the account to trips it was invited to by email and grants its
+    welcome credits. Commits either way: a failed try counts against the
+    code and the day.
 
     The password is what stops a takeover. Registering again with an email
     that isn't verified replaces the account's password, so without it,
@@ -84,11 +126,20 @@ def verify(
     pending = session.get(EmailVerification, user.id) if user else None
     if user is None or pending is None:
         return None
+    _today(pending, now)
+    if pending.failed_tries >= MAX_FAILED_TRIES_PER_DAY:
+        session.commit()
+        raise TooManyTries(
+            "Too many tries with this address today",
+            pending.window_started_at + DAILY_WINDOW,
+        )
     if now >= pending.expires_at or pending.attempts >= MAX_ATTEMPTS:
+        session.commit()
         return None
     right_code = hmac.compare_digest(pending.code_hash, _code_hash(user, code.strip()))
     if not (right_code and verify_password(password, user.password_hash)):
         pending.attempts += 1
+        pending.failed_tries += 1
         session.commit()
         return None
 

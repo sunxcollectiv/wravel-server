@@ -385,7 +385,10 @@ someone who doesn't own it:
    credits and joins the trips it was added to by email.
 
 A code lasts 15 minutes and 5 failed tries; `POST /auth/resend-code` sends a new
-one, at most once a minute. Logging in before verifying is a 403 with
+one, at most once a minute. Per account and per day, at most 10 codes go out
+and 20 tries can fail, across codes, so asking for new codes can't buy more
+guesses; past either, it's a 429 with `Retry-After` until a day after the
+first. Logging in before verifying is a 403 with
 `reason: "email_unverified"`, and sends a new code. Until it is verified an
 account can't be found by email, added to a trip, or matched as the sender of
 forwarded mail. Accounts from before verification existed count as verified.
