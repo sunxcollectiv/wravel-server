@@ -45,6 +45,15 @@ Url = Annotated[str, Field(max_length=2048)]
 Tag = Annotated[str, Field(min_length=1, max_length=60)]
 
 
+def _blank_to_none(value: str | None) -> str | None:
+    return (value.strip() or None) if value is not None else None
+
+
+# One part of a legal name. Trimmed; blank means none, so a PATCH with ""
+# clears it as null does.
+NamePart = Annotated[str | None, Field(max_length=120), AfterValidator(_blank_to_none)]
+
+
 class ReadModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -56,11 +65,18 @@ class UserCreate(BaseModel):
     email: Email
     password: str = Field(min_length=8, max_length=128)
     display_name: str = Field(min_length=1, max_length=120)
+    # Their legal name, as on their passport; all optional.
+    first_name: NamePart = None
+    middle_name: NamePart = None
+    last_name: NamePart = None
     avatar_url: Url | None = None
 
 
 class UserUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    first_name: NamePart = None
+    middle_name: NamePart = None
+    last_name: NamePart = None
     avatar_url: Url | None = None
 
 
@@ -70,6 +86,15 @@ class UserRead(ReadModel):
     display_name: str
     avatar_url: str | None
     created_at: datetime
+
+
+class UserPrivateRead(UserRead):
+    """An account as its owner (or an admin) sees it: with their legal name,
+    which nobody else on a trip gets."""
+
+    first_name: str | None
+    middle_name: str | None
+    last_name: str | None
 
 
 class AccountDeletionRequest(BaseModel):
@@ -126,7 +151,7 @@ class AdminUserPage(BaseModel):
     """A page of users for the admin dashboard, newest first, plus the total
     across all pages for the pager."""
 
-    items: list[UserRead]
+    items: list[UserPrivateRead]
     total: int
     limit: int
     offset: int
@@ -197,7 +222,7 @@ class TokenRead(BaseModel):
 
     token: str
     expires_at: datetime
-    user: UserRead
+    user: UserPrivateRead
 
 
 # --- areas (the place-on-the-map a place sits in) ---

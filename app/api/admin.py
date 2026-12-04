@@ -33,7 +33,7 @@ from app.schemas import (
     CreditsRead,
     NotificationSend,
     NotificationSendResult,
-    UserRead,
+    UserPrivateRead,
 )
 from app.services import credits
 from app.services.notifications import notify
@@ -52,7 +52,7 @@ def list_users(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AdminUserPage:
     """Browse every account for the management dashboard, newest first. Optional
-    `q` filters by email or display name (case-insensitive substring). `total`
+    `q` filters by email, display name or any part of the legal name (case-insensitive substring). `total`
     is the count across all pages, for the pager."""
     filters = []
     if q and (term := q.strip()):
@@ -60,6 +60,9 @@ def list_users(
             or_(
                 User.email.icontains(term, autoescape=True),
                 User.display_name.icontains(term, autoescape=True),
+                User.first_name.icontains(term, autoescape=True),
+                User.middle_name.icontains(term, autoescape=True),
+                User.last_name.icontains(term, autoescape=True),
             )
         )
     total = session.scalar(select(func.count()).select_from(User).where(*filters)) or 0
@@ -71,7 +74,7 @@ def list_users(
         .offset(offset)
     )
     return AdminUserPage(
-        items=[UserRead.model_validate(user) for user in rows],
+        items=[UserPrivateRead.model_validate(user) for user in rows],
         total=total,
         limit=limit,
         offset=offset,

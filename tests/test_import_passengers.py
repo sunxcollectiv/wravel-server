@@ -242,10 +242,14 @@ def test_image_naming_nobody_on_the_trip_is_the_uploaders(
 # --- matching ---
 
 
-def _member(id_, email, display_name=None, name=None):
-    """`display_name` is an account's; `name` is what an organizer called a
-    member who has no account."""
-    user = SimpleNamespace(email=email, display_name=display_name) if display_name else None
+def _member(id_, email, display_name=None, name=None, legal_name=None):
+    """`display_name` and `legal_name` are an account's; `name` is what an
+    organizer called a member who has no account."""
+    user = (
+        SimpleNamespace(email=email, display_name=display_name, legal_name=legal_name)
+        if display_name
+        else None
+    )
     return SimpleNamespace(id=id_, email=email, user=user, display_name=display_name or name)
 
 
@@ -270,6 +274,21 @@ def test_an_exact_name_beats_a_partial_one_and_a_tie_matches_nobody():
     assert match_travelers([alex_kim, alex], [{"name": "Kim Alex"}]) == [alex_kim]
     other_alex = _member(3, "c@example.com", "Alex")
     assert match_travelers([alex, other_alex], [{"name": "Alex Kim"}]) == []
+
+
+def test_name_matches_an_accounts_legal_name_as_well_as_its_display_name():
+    sunny = _member(1, "sun@example.com", "Sunny", legal_name="Sun Wei Chen")
+    bob = _member(2, "bob@example.com", "Bob")
+    roster = [sunny, bob]
+    assert match_travelers(roster, [{"name": "CHEN/SUN WEI MR"}]) == [sunny]
+    assert match_travelers(roster, [{"name": "Sun Chen"}]) == [sunny]
+    assert match_travelers(roster, [{"name": "Sunny"}]) == [sunny]
+
+
+def test_an_exact_legal_name_beats_a_partial_display_name():
+    sun = _member(1, "a@example.com", "Sun", legal_name="Sun Chen")
+    other = _member(2, "b@example.com", "Sun", legal_name="Sun Li")
+    assert match_travelers([sun, other], [{"name": "LI/SUN"}]) == [other]
 
 
 def test_a_member_with_no_account_and_no_name_is_never_matched_by_name():

@@ -13,7 +13,10 @@ def test_list_users_returns_everyone(client, make_user, admin):
     assert body["total"] == 2
     assert {u["email"] for u in body["items"]} == {"alice@example.com", "traveller@example.com"}
     row = body["items"][0]
-    assert set(row) == {"id", "email", "display_name", "avatar_url", "created_at"}
+    assert set(row) == {
+        "id", "email", "display_name", "first_name", "middle_name", "last_name",
+        "avatar_url", "created_at",
+    }
 
 
 def test_list_users_paginates(client, make_user, admin):
@@ -46,3 +49,13 @@ def test_list_users_filters_by_q(client, make_user, admin):
     assert by_name["items"][0]["display_name"] == "Bob"
 
     assert client.get("/admin/users?q=nobody", headers=admin).json()["total"] == 0
+
+
+def test_list_users_filters_by_legal_name(client, make_user, admin):
+    alice = make_user("alice")
+    make_user("bob")
+    client.patch("/users/me", json={"last_name": "Liddell"}, headers=alice)
+
+    found = client.get("/admin/users?q=liddell", headers=admin).json()
+    assert [u["email"] for u in found["items"]] == ["alice@example.com"]
+    assert found["items"][0]["last_name"] == "Liddell"
