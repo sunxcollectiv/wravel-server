@@ -30,11 +30,5 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
-    def legal_name(self) -> str | None:
-        """First, middle and last joined, skipping the empty ones; None if all are."""
-        parts = [p for p in (self.first_name, self.middle_name, self.last_name) if p]
-        return " ".join(parts) or None
-
-    @property
     def is_verified(self) -> bool:
         return self.email_verified_at is not None

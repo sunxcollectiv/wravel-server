@@ -14,19 +14,31 @@ looks for the passenger rather than assuming the sender:
 The caller falls back to the receipt's owner when both come up empty (an image
 that names nobody, or names only people who aren't on the trip).
 
-Matching is against one trip's roster. A member goes by their display name
-(their account's, or for a member with no account the name the organizer gave
-them: `TripMember.display_name`) and, with an account, by its legal name too,
-which is what a booking prints. With no name at all they can only be matched by
-email.
+Matching is against one trip's roster, the same for every kind of item
+(transit passengers, lodging guests, the name an activity is booked under).
+Issuers print names every which way: family name first or last, middle names
+left out or cut to an initial, given names run together ("CHEN/SUNWEI MR"), or
+the whole name as one word. So a name is tried against, in turn:
+
+  1. Members' legal names (their account's first, middle and last name), what
+     a booking prints. When the booking marks the family name (before a slash
+     or comma, or labeled), it has to be their last name; that's the one part
+     whose role a booking reliably tells.
+  2. Only if no legal name fits: display names (their account's, or for a
+     member with no account the name the organizer gave them:
+     `TripMember.display_name`).
+  3. Only if neither fits: the whole name with its spaces taken out.
+
+With no name at all they can only be matched by email.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, Literal
 
 from app.models import TripMember
 
@@ -43,15 +55,21 @@ def _email(value: Any) -> str | None:
     return address if "@" in address else None
 
 
-def name_tokens(name: Any) -> frozenset[str]:
-    """A name as a set of words for comparison: case, accents, punctuation,
-    word order ("Chen, Sun" / "Sun Chen") and titles all ignored."""
+def _words(name: Any) -> list[str]:
+    """A name's words, lowercased, without accents, punctuation or titles, in
+    the order written (repeats kept)."""
     if not isinstance(name, str):
-        return frozenset()
+        return []
     plain = "".join(
         ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch)
     )
-    return frozenset(_WORD.findall(plain.casefold())) - _TITLES
+    return [w for w in _WORD.findall(plain.casefold()) if w not in _TITLES]
+
+
+def name_tokens(name: Any) -> frozenset[str]:
+    """A name as a set of words for comparison: case, accents, punctuation,
+    word order ("Chen, Sun" / "Sun Chen") and titles all ignored."""
+    return frozenset(_words(name))
 
 
 def _member_emails(member: TripMember) -> set[str]:
@@ -67,36 +85,189 @@ def _by_email(members: Sequence[TripMember], email: str | None) -> TripMember | 
     return next((m for m in members if email in _member_emails(m)), None)
 
 
-def member_names(member: TripMember) -> list[frozenset[str]]:
-    """Each name a member goes by, as words: the display name, then their
-    account's legal name if it has one. Empty ones left out."""
-    names = [member.display_name]
-    if member.user is not None:
-        names.append(member.user.legal_name)
-    return [tokens for tokens in map(name_tokens, names) if tokens]
+Fit = Literal["exact", "partial"]
 
 
-def _by_name(members: Sequence[TripMember], name: Any) -> TripMember | None:
-    """The one member who goes by this name (any of `member_names`). The same
-    words in any order is a match; so is one name sitting wholly inside the other (a ticket
-    printing a middle name the profile leaves out, or a profile that is just a
-    first name). Only ever a single member: if two fit equally well — two
-    "Alex"es and a ticket for "Alex Kim" — nobody is picked, since a wrong
-    guess puts one person's booking on another."""
-    wanted = name_tokens(name)
-    if not wanted:
+@dataclass(frozen=True)
+class _Legal:
+    """An account's legal name as words: first and middle (the given names,
+    in order; the first name's words can't be left out, the middle's can), and
+    last."""
+
+    given: tuple[str, ...]
+    required: int
+    last: tuple[str, ...]
+
+
+def _legal(member: TripMember) -> _Legal | None:
+    user = member.user
+    if user is None:
         return None
-    exact: list[TripMember] = []
-    partial: list[TripMember] = []
-    for member in members:
-        names = member_names(member)
-        if any(have == wanted for have in names):
-            exact.append(member)
-        elif any(have < wanted or wanted < have for have in names):
-            partial.append(member)
-    for found in (exact, partial):
-        if found:
-            return found[0] if len(found) == 1 else None
+    first, middle, last = (_words(user.first_name), _words(user.middle_name), _words(user.last_name))
+    if not (first or middle or last):
+        return None
+    return _Legal(given=(*first, *middle), required=len(first), last=tuple(last))
+
+
+def _strip_title(word: str, part: str) -> bool:
+    """Whether `word` is `part`, or `part` with a title run onto it ("SUNMR")."""
+    return word == part or (word.startswith(part) and word[len(part):] in _TITLES)
+
+
+def _fit_given(booked: Sequence[str], given: Sequence[str], required: int) -> Fit | None:
+    """How well a booking's given names fit an account's (first then middle).
+    Each booked word has to be one of the account's names, several of them run
+    together in order ("SUNWEI" for Sun Wei), or an initial; an initial on
+    either side is only a partial fit. The account's first name has to be
+    there; a middle name left out is a partial fit. Exact when every name is
+    there in full."""
+    best: Fit | None = None
+
+    def search(i: int, used: frozenset[int], approximate: bool) -> None:
+        nonlocal best
+        if best == "exact":
+            return
+        if i == len(booked):
+            if not all(j in used for j in range(required)):
+                return
+            fit: Fit = "partial" if approximate or len(used) < len(given) else "exact"
+            if best is None or fit == "exact":
+                best = fit
+            return
+        word = booked[i]
+        for j in range(len(given)):
+            if j in used:
+                continue
+            run = ""
+            for k in range(j, len(given)):  # one name, or several run together
+                if k in used:
+                    break
+                run += given[k]
+                if len(run) > len(word):
+                    break
+                if _strip_title(word, run):
+                    search(i + 1, used | frozenset(range(j, k + 1)), approximate)
+            name = given[j]
+            if len(word) == 1 and name.startswith(word):  # an initial on the booking
+                search(i + 1, used | {j}, True)
+            if len(name) == 1 and len(word) > 1 and word.startswith(name):  # on the account
+                search(i + 1, used | {j}, True)
+
+    search(0, frozenset(), False)
+    return best
+
+
+def _without(words: Sequence[str], part: Sequence[str]) -> list[str] | None:
+    """`words` with the name `part` taken out: its words one by one, or run
+    together as one word. None if it isn't there."""
+    rest = list(words)
+    if all(w in rest for w in part):
+        for w in part:
+            rest.remove(w)
+        return rest
+    joined = "".join(part)
+    for w in rest:
+        if _strip_title(w, joined):
+            rest.remove(w)
+            return rest
+    return None
+
+
+def _surname_conflicts(legal: _Legal | None, surname: Sequence[str]) -> bool:
+    """The booking marks a family name, and it isn't this account's last name."""
+    return bool(surname and legal and legal.last) and "".join(surname) != "".join(legal.last)
+
+
+def _legal_fit(member: TripMember, words: Sequence[str], surname: Sequence[str]) -> Fit | None:
+    """How well a booked name fits a member's legal name. A family name the
+    booking marks has to be their last name; without one, their last name
+    has to be somewhere in it. Their given names have to account for the
+    rest (see `_fit_given`)."""
+    legal = _legal(member)
+    if legal is None or _surname_conflicts(legal, surname):
+        return None
+    rest = list(words)
+    if legal.last:
+        found = _without(words, surname or legal.last)
+        if found is None and not surname:
+            return None
+        # A marked family name may be given only on its own, not in the name.
+        rest = found if found is not None else rest
+    if not rest:
+        return None if legal.given else "exact"
+    return _fit_given(rest, legal.given, legal.required)
+
+
+def _display_words(member: TripMember) -> list[str]:
+    return _words(member.display_name)
+
+
+def _display_fit(member: TripMember, words: Sequence[str], surname: Sequence[str]) -> Fit | None:
+    """How well a booked name fits a member's display name: the same words in
+    any order, or one wholly inside the other (a profile that's just a first
+    name). Never for someone whose legal last name the booking contradicts."""
+    if _surname_conflicts(_legal(member), surname):
+        return None
+    have, wanted = frozenset(_display_words(member)), frozenset(words)
+    if not have:
+        return None
+    if have == wanted:
+        return "exact"
+    return "partial" if have < wanted or wanted < have else None
+
+
+def _run_together_fit(member: TripMember, words: Sequence[str], surname: Sequence[str]) -> Fit | None:
+    """The last resort: the whole booked name as one string of letters
+    ("CHENSUNWEIMR") against the member's names run together, given names
+    then last name or the other way round, with or without the middle name;
+    or their display name, the same."""
+    legal = _legal(member)
+    if _surname_conflicts(legal, surname):
+        return None
+    booked = "".join(words)
+    if not booked:
+        return None
+    spellings: set[str] = set()
+    if legal is not None:
+        first = "".join(legal.given[: legal.required])
+        for given in ("".join(legal.given), first):
+            spellings |= {given + "".join(legal.last), "".join(legal.last) + given}
+    shown = _display_words(member)
+    if shown:
+        spellings |= {"".join(shown), "".join(shown[-1:] + shown[:-1])}
+    return "exact" if any(s and _strip_title(booked, s) for s in spellings) else None
+
+
+# The ways a name is tried, in order: the next only when the one before fits
+# nobody at all.
+_FITS: tuple[Callable[[TripMember, Sequence[str], Sequence[str]], Fit | None], ...] = (
+    _legal_fit, _display_fit, _run_together_fit,
+)
+
+
+def _by_name(
+    members: Sequence[TripMember], name: Any, surname: Any = None
+) -> TripMember | None:
+    """The one member who goes by this name. Their legal name is tried first,
+    being what a booking prints; only if no member's fits at all, display
+    names; and last, the name with every space taken out, for bookings that
+    run it all together. Within each, an exact fit beats a partial one. Only
+    ever a single member: if two fit equally well (two "Alex"es and a ticket
+    for "Alex Kim"), nobody is picked, without going on to the next way,
+    since a wrong guess puts one person's booking on another."""
+    words = _words(name)
+    if not words:
+        return None
+    family = _words(surname)
+    for fit_of in _FITS:
+        fits = {"exact": [], "partial": []}
+        for member in members:
+            fit = fit_of(member, words, family)
+            if fit is not None:
+                fits[fit].append(member)
+        for found in (fits["exact"], fits["partial"]):
+            if found:
+                return found[0] if len(found) == 1 else None
     return None
 
 
@@ -110,7 +281,7 @@ def match_travelers(
         if not isinstance(traveler, dict):
             continue
         member = _by_email(members, _email(traveler.get("email"))) or _by_name(
-            members, traveler.get("name")
+            members, traveler.get("name"), traveler.get("surname")
         )
         if member is not None:
             matched.setdefault(member.id, member)
