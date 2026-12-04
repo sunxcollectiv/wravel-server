@@ -1201,11 +1201,25 @@ class CreditsRead(BaseModel):
     next_cursor: uuid.UUID | None
 
 
-class CreditPurchaseCreate(BaseModel):
+class AppStorePurchaseCreate(BaseModel):
     """A completed App Store purchase of credits, as StoreKit signed it
     (`VerificationResult.jwsRepresentation`)."""
 
     signed_transaction: str = Field(min_length=1, max_length=16_384)
+
+
+class PlayPurchaseCreate(BaseModel):
+    """A completed Google Play purchase of credits: the product bought and
+    the purchase's token (`Purchase.getPurchaseToken()`)."""
+
+    platform: Literal["android"]
+    product_id: str = Field(min_length=1, max_length=200)
+    purchase_token: str = Field(min_length=1, max_length=2_048)
+
+
+# The iOS app sends no platform, so it can't be a discriminator: each body
+# matches the one shape whose required fields it has.
+CreditPurchaseCreate = AppStorePurchaseCreate | PlayPurchaseCreate
 
 
 class CreditGrant(BaseModel):

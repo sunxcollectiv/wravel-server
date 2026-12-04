@@ -29,6 +29,7 @@ for each secret in turn (Enter leaves it blank and that feature off):
 | `APNS_USE_SANDBOX` | `true` | `true` (Xcode builds) | `false` |
 | `STOREKIT_ALLOW_XCODE` | `true` | `false` | `false` |
 | `STOREKIT_APP_APPLE_ID` | none | none | asked |
+| `PLAY_ALLOW_TEST` | `true` | `true` | asked (default `false`) |
 
 It refuses to replace an existing `.env`: a new `POSTGRES_PASSWORD` would not
 match the existing database volume, and the symptom (auth failures against your
@@ -39,7 +40,9 @@ the password included, are the defaults. So to change one key, run it with
 hand, so the environments stay alike. A value already exported in the shell is
 used without asking, so it can also run unattended
 (`GOOGLE_MAPS_API_KEY=... deploy/newenv.sh prod </dev/null`). For pushes it
-asks for the APNs `.p8` file and inlines the key into `.env`.
+asks for the APNs `.p8` file and inlines the key into `.env`, and for Android
+purchases the Google Play service account's JSON key (`PLAY_KEY_FILE=...` when
+unattended), likewise.
 
 ## Local development
 
@@ -367,11 +370,14 @@ switched off.
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_PRIVATE_KEY` or `APNS_KEY_PATH` | Push notifications. Without a key, pushes are skipped. `APNS_TEAM_ID` must be `D5AQ745Q3D`, and the `.p8` key must be one created in that team |
 | `APNS_TOPIC` | The app's bundle id, `app.wravel` (the default). Leave it unset. If it doesn't match the app, Apple refuses every push with `400 DeviceTokenNotForTopic`, which is logged as an error. The token is fine, so it is kept |
 | `APNS_USE_SANDBOX` | `true` (default) for Xcode builds; `false` for TestFlight and App Store builds |
-| `STOREKIT_BUNDLE_ID` | The bundle id purchases must be for, `app.wravel` (the default). Leave it unset. The credit products are `app.wravel.credits.{500,1500,2500,5000}` (`app/services/storekit.py`), matching App Store Connect and the app's `Wravel.storekit` |
+| `STOREKIT_BUNDLE_ID` | The bundle id purchases must be for, `app.wravel` (the default). Leave it unset. The credit products are `app.wravel.credits.{500,1500,2500,5000}` (`app/services/purchases.py`), matching App Store Connect and the app's `Wravel.storekit` |
 | `STOREKIT_APP_APPLE_ID` | Required to accept production in-app purchases |
 | `STOREKIT_ALLOW_XCODE` | Accept unsigned Xcode purchases. Local servers only |
+| `PLAY_PACKAGE_NAME` | The Android package purchases must be for, `app.wravel` (the default). Leave it unset. Same credit product ids as the App Store (`app/services/purchases.py`) |
+| `PLAY_SERVICE_ACCOUNT_JSON` | Required to accept Android purchases (otherwise they get a 503). The JSON key of a Google Cloud service account, on one line. Set up once for every environment: enable the Google Play Android Developer API in the Cloud project, create the service account and a JSON key, then in the Play Console (Users and permissions) invite its email with "View financial data, orders and cancellation survey responses". Google can take up to a day to accept it; until then purchases get a 503 and `Google Play refused our credentials` is logged |
+| `PLAY_ALLOW_TEST` | Accept license testers' purchases (`purchaseType` 0), which are free. Testers buy against the production app too, so in prod this lets any tester mint real credits: turn it off once release testing is done |
 
-Never commit `.env` or an APNs `.p8` key; both are git-ignored.
+Never commit `.env`, an APNs `.p8` key or a Play service account key. The first two are git-ignored; keep the Play key file outside the checkout.
 
 ## Accounts
 

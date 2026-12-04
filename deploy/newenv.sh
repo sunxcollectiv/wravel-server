@@ -89,9 +89,10 @@ EMAIL_HASH_KEY="${EMAIL_HASH_KEY:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 # --- Per-environment switches ------------------------------------------------------
 case "$ENV_NAME" in
     # Xcode builds get sandbox push tokens; TestFlight and App Store ones do not.
-    local)   APNS_USE_SANDBOX_DEFAULT=true;  STOREKIT_ALLOW_XCODE=true ;;
-    staging) APNS_USE_SANDBOX_DEFAULT=true;  STOREKIT_ALLOW_XCODE=false ;;
-    prod)    APNS_USE_SANDBOX_DEFAULT=false; STOREKIT_ALLOW_XCODE=false ;;
+    # License testers' Play purchases are free; prod asks (see below).
+    local)   APNS_USE_SANDBOX_DEFAULT=true;  STOREKIT_ALLOW_XCODE=true;  PLAY_ALLOW_TEST=true ;;
+    staging) APNS_USE_SANDBOX_DEFAULT=true;  STOREKIT_ALLOW_XCODE=false; PLAY_ALLOW_TEST=true ;;
+    prod)    APNS_USE_SANDBOX_DEFAULT=false; STOREKIT_ALLOW_XCODE=false; PLAY_ALLOW_TEST="${PLAY_ALLOW_TEST:-}" ;;
 esac
 
 # --- Secrets --------------------------------------------------------------------------
@@ -153,6 +154,30 @@ if [[ "$ENV_NAME" == prod ]]; then
     ask STOREKIT_APP_APPLE_ID "App Store numeric Apple ID (production purchases are refused without it)"
 else
     STOREKIT_APP_APPLE_ID=""
+fi
+
+# Google Play purchases are looked up as a service account invited to the app
+# in the Play Console (View financial data). Its JSON key is inlined on one
+# line; the private key's newlines are already \n escapes inside the JSON.
+PLAY_SERVICE_ACCOUNT_JSON="${PLAY_SERVICE_ACCOUNT_JSON:-$(old PLAY_SERVICE_ACCOUNT_JSON)}"
+PLAY_KEY_FILE="${PLAY_KEY_FILE:-}"
+if [[ -z "$PLAY_KEY_FILE" ]] && (( INTERACTIVE )); then
+    read -r -p "Path to the Google Play service account JSON key${PLAY_SERVICE_ACCOUNT_JSON:+ [keep current]} (blank: Android purchases refused): " PLAY_KEY_FILE
+fi
+if [[ -n "$PLAY_KEY_FILE" ]]; then
+    [[ -f "$PLAY_KEY_FILE" ]] || { echo "No file at $PLAY_KEY_FILE." >&2; exit 1; }
+    PLAY_SERVICE_ACCOUNT_JSON="$(tr -d '\n\r' < "$PLAY_KEY_FILE")"
+fi
+if [[ -n "$PLAY_SERVICE_ACCOUNT_JSON" ]]; then
+    [[ "$PLAY_SERVICE_ACCOUNT_JSON" == *'"client_email"'*'"private_key"'* || "$PLAY_SERVICE_ACCOUNT_JSON" == *'"private_key"'*'"client_email"'* ]] \
+        || { echo "The Play key isn't a service account JSON key (no client_email/private_key)." >&2; exit 1; }
+    [[ "$PLAY_SERVICE_ACCOUNT_JSON" != *'$'* ]] \
+        || { echo "The Play key contains '\$', which Compose would mangle." >&2; exit 1; }
+fi
+# Testers buy against the production app too, so with this on in prod any
+# license tester can mint real credits. Turn it off once release testing is done.
+if [[ "$ENV_NAME" == prod ]]; then
+    ask PLAY_ALLOW_TEST "Accept Google Play license-tester purchases (free credits for testers)" false
 fi
 
 # --- Write ------------------------------------------------------------------------------
@@ -233,6 +258,12 @@ umask 077
     line STOREKIT_APP_APPLE_ID "$STOREKIT_APP_APPLE_ID"
     echo "# Unsigned Xcode purchases: local only, since anyone could forge one."
     line STOREKIT_ALLOW_XCODE "$STOREKIT_ALLOW_XCODE"
+    echo
+    echo "# --- Google Play in-app purchases ----------------------------------------"
+    echo "# Service account key (JSON, one line). Without it Android purchases are refused."
+    line PLAY_SERVICE_ACCOUNT_JSON "$PLAY_SERVICE_ACCOUNT_JSON"
+    echo "# License testers' purchases: free, so they mint real credits where accepted."
+    line PLAY_ALLOW_TEST "$PLAY_ALLOW_TEST"
 } > .env
 
 echo "wrote $PWD/.env (mode 600)"

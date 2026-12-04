@@ -8,14 +8,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import CreditEntry
-from app.schemas import CreditPurchaseCreate, CreditsRead
+from app.schemas import CreditPurchaseCreate, CreditsRead, PlayPurchaseCreate
 from app.services import credits
 from app.services.credits import PurchaseClaimed, PurchaseForOtherAccount
-from app.services.storekit import (
-    PurchaseNotVerified,
-    StoreKitVerifier,
-    get_storekit_verifier,
-)
+from app.services.play_billing import PlayBillingVerifier, get_play_verifier
+from app.services.purchases import PurchaseNotVerified, StoreUnavailable
+from app.services.storekit import StoreKitVerifier, get_storekit_verifier
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +25,15 @@ PageCursor = Annotated[
     uuid.UUID | None, Query(description="entry-id cursor: older than this one")
 ]
 StoreKitDep = Annotated[StoreKitVerifier, Depends(get_storekit_verifier)]
+PlayDep = Annotated[PlayBillingVerifier, Depends(get_play_verifier)]
 
 # Why a purchase can be turned down, and how that's answered.
 _REFUSALS: dict[type[Exception], int] = {
     PurchaseNotVerified: status.HTTP_422_UNPROCESSABLE_CONTENT,
     PurchaseForOtherAccount: status.HTTP_403_FORBIDDEN,
     PurchaseClaimed: status.HTTP_409_CONFLICT,
+    # Ours, not the purchase's: the app retries a 5xx sooner.
+    StoreUnavailable: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 
 
@@ -81,22 +82,28 @@ def purchase_credits(
     user: CurrentUser,
     session: SessionDep,
     response: Response,
-    verifier: StoreKitDep,
+    storekit: StoreKitDep,
+    play: PlayDep,
 ) -> CreditsRead:
-    """Credits an App Store purchase to the caller and returns their credits
-    after it, as GET /credits does. Safe to retry: a purchase already
-    credited to the caller answers 200 and changes nothing, so the app can
-    finish the transaction. A transaction that doesn't verify, isn't a
-    credits product, or was refunded is a 422; one bought for another
-    account (its appAccountToken) is a 403, and one already credited to
-    another account a 409."""
+    """Credits an App Store or Google Play purchase to the caller and
+    returns their credits after it, as GET /credits does. Safe to retry: a
+    purchase already credited to the caller answers 200 and changes nothing,
+    so the app can finish (consume) it. A purchase that doesn't verify, isn't
+    a credits product, or was refused, refunded or is still pending is a 422;
+    one bought for another account (appAccountToken, obfuscatedAccountId) is
+    a 403, and one already credited to another account a 409. When Google
+    Play can't be asked it's a 503, and the app should try again later."""
+    store = "Google Play" if isinstance(payload, PlayPurchaseCreate) else "App Store"
     try:
-        purchase = verifier.verify(payload.signed_transaction)
+        if isinstance(payload, PlayPurchaseCreate):
+            purchase = play.verify(payload.product_id, payload.purchase_token)
+        else:
+            purchase = storekit.verify(payload.signed_transaction)
         credited = credits.credit_purchase(session, user.id, purchase)
         session.commit()
     except tuple(_REFUSALS) as exc:
         session.rollback()
-        logger.warning("Refused App Store purchase from user %s: %s", user.id, exc)
+        logger.warning("Refused %s purchase from user %s: %s", store, user.id, exc)
         raise HTTPException(_REFUSALS[type(exc)], str(exc)) from None
     if not credited:
         response.status_code = status.HTTP_200_OK

@@ -92,6 +92,18 @@ class Settings(BaseSettings):
     storekit_app_apple_id: int | None = None
     storekit_allow_sandbox: bool = True
     storekit_allow_xcode: bool = False
+    # Google Play: credits bought in the Android app, looked up with Google's
+    # Play Developer API for this package. The service account key is the
+    # JSON key file's contents, inlined (deploy/newenv.sh does it). Its
+    # account must be invited in the Play Console with "View financial data";
+    # without a key every Android purchase is refused (503), nothing else.
+    # License testers' purchases (purchaseType 0) are free, and testers buy
+    # against the production app too, so accepting them lets any tester mint
+    # real credits: on for local and staging, off in prod once release
+    # testing is done.
+    play_package_name: str = "app.wravel"
+    play_service_account_json: str | None = None
+    play_allow_test: bool = False
 
 
     @field_validator("trip_inboxes")
