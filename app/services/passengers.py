@@ -55,15 +55,29 @@ def _email(value: Any) -> str | None:
     return address if "@" in address else None
 
 
-def _words(name: Any) -> list[str]:
-    """A name's words, lowercased, without accents, punctuation or titles, in
-    the order written (repeats kept)."""
+# Letters dropping accents doesn't turn into plain ones, the way passports
+# write them in plain letters (ICAO 9303). ß is "ss" already once casefolded.
+_PLAIN_LETTERS = str.maketrans(
+    {"æ": "ae", "œ": "oe", "ø": "o", "þ": "th", "ð": "d", "đ": "d", "ł": "l", "ı": "i", "ĳ": "ij"}
+)
+# The other way some of these are written: "Müller" as MUELLER, not MULLER.
+_SPELLED_OUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "å": "aa", "ø": "oe"})
+
+
+def _words(name: Any, *, spelled_out: bool = False) -> list[str]:
+    """A name's words in plain lowercase letters, in the order written
+    (repeats kept), without accents, punctuation or titles: "López" is
+    "lopez", and "Müller" is "muller", or "mueller" when `spelled_out`."""
     if not isinstance(name, str):
         return []
+    folded = unicodedata.normalize("NFC", name).casefold()
+    if spelled_out:
+        folded = folded.translate(_SPELLED_OUT)
     plain = "".join(
-        ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch)
+        ch for ch in unicodedata.normalize("NFKD", folded.translate(_PLAIN_LETTERS))
+        if not unicodedata.combining(ch)
     )
-    return [w for w in _WORD.findall(plain.casefold()) if w not in _TITLES]
+    return [w for w in _WORD.findall(plain) if w not in _TITLES]
 
 
 def name_tokens(name: Any) -> frozenset[str]:
@@ -99,14 +113,22 @@ class _Legal:
     last: tuple[str, ...]
 
 
-def _legal(member: TripMember) -> _Legal | None:
+def _legal(member: TripMember) -> list[_Legal]:
+    """An account's legal name each way a booking may write it in plain
+    letters ("Müller" as MULLER or MUELLER); empty with no account or none set."""
     user = member.user
     if user is None:
-        return None
-    first, middle, last = (_words(user.first_name), _words(user.middle_name), _words(user.last_name))
-    if not (first or middle or last):
-        return None
-    return _Legal(given=(*first, *middle), required=len(first), last=tuple(last))
+        return []
+    found: list[_Legal] = []
+    for spelled_out in (False, True):
+        first, middle, last = (
+            _words(part, spelled_out=spelled_out)
+            for part in (user.first_name, user.middle_name, user.last_name)
+        )
+        legal = _Legal(given=(*first, *middle), required=len(first), last=tuple(last))
+        if (first or middle or last) and legal not in found:
+            found.append(legal)
+    return found
 
 
 def _strip_title(word: str, part: str) -> bool:
@@ -173,9 +195,11 @@ def _without(words: Sequence[str], part: Sequence[str]) -> list[str] | None:
     return None
 
 
-def _surname_conflicts(legal: _Legal | None, surname: Sequence[str]) -> bool:
-    """The booking marks a family name, and it isn't this account's last name."""
-    return bool(surname and legal and legal.last) and "".join(surname) != "".join(legal.last)
+def _surname_conflicts(legal: Sequence[_Legal], surname: Sequence[str]) -> bool:
+    """The booking marks a family name, and it isn't this account's last name
+    (written any of the ways it can be)."""
+    lasts = {"".join(spelling.last) for spelling in legal if spelling.last}
+    return bool(surname and lasts) and "".join(surname) not in lasts
 
 
 def _legal_fit(member: TripMember, words: Sequence[str], surname: Sequence[str]) -> Fit | None:
@@ -183,8 +207,16 @@ def _legal_fit(member: TripMember, words: Sequence[str], surname: Sequence[str])
     booking marks has to be their last name; without one, their last name
     has to be somewhere in it. Their given names have to account for the
     rest (see `_fit_given`)."""
-    legal = _legal(member)
-    if legal is None or _surname_conflicts(legal, surname):
+    spellings = _legal(member)
+    if _surname_conflicts(spellings, surname):
+        return None
+    fits = {_fit_legal(legal, words, surname) for legal in spellings}
+    return "exact" if "exact" in fits else "partial" if "partial" in fits else None
+
+
+def _fit_legal(legal: _Legal, words: Sequence[str], surname: Sequence[str]) -> Fit | None:
+    """`_legal_fit` for one way of writing their legal name."""
+    if surname and legal.last and "".join(surname) != "".join(legal.last):
         return None
     rest = list(words)
     if legal.last:
@@ -221,14 +253,14 @@ def _run_together_fit(member: TripMember, words: Sequence[str], surname: Sequenc
     ("CHENSUNWEIMR") against the member's names run together, given names
     then last name or the other way round, with or without the middle name;
     or their display name, the same."""
-    legal = _legal(member)
-    if _surname_conflicts(legal, surname):
+    spellings_of_legal = _legal(member)
+    if _surname_conflicts(spellings_of_legal, surname):
         return None
     booked = "".join(words)
     if not booked:
         return None
     spellings: set[str] = set()
-    if legal is not None:
+    for legal in spellings_of_legal:
         first = "".join(legal.given[: legal.required])
         for given in ("".join(legal.given), first):
             spellings |= {given + "".join(legal.last), "".join(legal.last) + given}

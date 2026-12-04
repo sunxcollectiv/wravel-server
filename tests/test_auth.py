@@ -347,7 +347,8 @@ def test_logout_only_ends_that_login(client, make_user):
 def test_nothing_a_registrant_types_is_emailed(client, mailer):
     # Anyone can register any address, so their own words would be sent from
     # our domain to a stranger.
-    pitch = "<a href='https://scam.example'>Claim your prize</a>"
+    # (A link is refused outright; this is what's left that a name can say.)
+    pitch = "Claim your prize at scam dot example"
     client.post("/auth/register", json={**SUN, "display_name": pitch})
     [mail] = mailer.sent
     for part in (mail.subject, mail.text, mail.html):

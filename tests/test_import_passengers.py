@@ -375,6 +375,20 @@ def test_compound_surnames_with_or_without_the_hyphen():
     assert _who([ana], "Ana Garcia Lopez") == [1]
 
 
+def test_accented_legal_names_match_however_a_booking_writes_them_in_plain_letters():
+    ana = _member(1, "a@example.com", "Ana", legal=("Ana", None, "López"))
+    assert _who([ana], "LOPEZ/ANA", surname="LOPEZ") == [1]
+    assert _who([ana], "Ana López") == [1]
+    hans = _member(2, "h@example.com", "Hans", legal=("Hans", None, "Müller"))
+    assert _who([hans], "Hans Muller", surname="MULLER") == [2]
+    assert _who([hans], "Hans Mueller", surname="MUELLER") == [2]
+    assert _who([hans], "MUELLERHANS") == [2]
+    soren = _member(3, "s@example.com", "S", legal=("Søren", None, "Kierkegaard"))
+    assert _who([soren], "Soren Kierkegaard") == _who([soren], "Soeren Kierkegaard") == [3]
+    lukasz = _member(4, "l@example.com", "L", legal=("Łukasz", None, "Øster"))
+    assert _who([lukasz], "Lukasz Oster", surname="OSTER") == [4]
+
+
 def test_a_name_run_all_together_is_the_last_resort():
     sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
     bob = _member(2, "bob@example.com", "Bob Marlowe")

@@ -121,7 +121,7 @@ def test_the_new_password_needs_the_usual_length(client, make_user, mailer):
 
 
 def test_nothing_typed_at_registration_is_in_the_email(client, register, mailer):
-    register("sun@example.com", display_name="<a href='https://scam.example'>Claim your prize</a>")
+    register("sun@example.com", display_name="Claim your prize at scam dot example")
     _forgot(client)
     mail = mailer.sent[-1]
     for part in (mail.subject, mail.text, mail.html):
