@@ -8,6 +8,7 @@ import jwt
 import pytest
 
 from app.main import app
+from app.services.play_billing import PlayBillingVerifier, get_play_verifier
 from app.services.storekit import StoreKitVerifier, get_storekit_verifier
 
 URL = "/credits/purchases"
@@ -136,3 +137,40 @@ def test_xcode_purchases_are_refused_unless_allowed(client, make_user):
 def test_needs_a_signed_in_user(client):
     assert client.post(URL, json={"signed_transaction": _transaction()}).status_code == 401
 
+
+
+class _NoPlay:
+    """A Google Play verifier that must not be asked: App Store bodies never
+    go to Google, whether or not Play is set up."""
+
+    def verify(self, *args):
+        raise AssertionError("an App Store purchase was sent to Google Play")
+
+
+@pytest.fixture
+def no_play(client):
+    app.dependency_overrides[get_play_verifier] = lambda: _NoPlay()
+
+
+def test_app_store_purchases_never_touch_google_play(client, make_user, storekit, no_play):
+    sun = make_user("sun", credits=0)
+    assert _buy(client, sun, _transaction(appAccountToken=sun.user_id)).status_code == 201
+
+
+def test_app_store_purchases_work_without_play_set_up(client, make_user, storekit):
+    """A server with no Play service account (or a broken one) still credits
+    App Store purchases."""
+    sun = make_user("sun", credits=0)
+    unset = PlayBillingVerifier(package_name="app.wravel", account=None)
+    app.dependency_overrides[get_play_verifier] = lambda: unset
+    assert _buy(client, sun, _transaction()).status_code == 201
+
+
+def test_app_store_bodies_with_other_fields_still_verify(client, make_user, storekit, no_play):
+    """Fields the server doesn't know were ignored before Android purchases
+    existed, and still are, even a platform."""
+    sun = make_user("sun", credits=0)
+    body = {"signed_transaction": _transaction(), "platform": "ios", "app_version": "1.4"}
+    resp = client.post(URL, json=body, headers=sun)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["balance_cents"] == 1500

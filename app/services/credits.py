@@ -40,7 +40,7 @@ from app.security import canonical_email, email_hash
 from app.services.pricing import Quote, quote, trip_days
 
 if TYPE_CHECKING:
-    from app.services.storekit import VerifiedPurchase
+    from app.services.purchases import Purchase
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +321,7 @@ class PurchaseClaimed(CreditsError):
         super().__init__("That purchase was credited to another account")
 
 
-def credit_purchase(session: Session, user_id: uuid.UUID, purchase: VerifiedPurchase) -> bool:
+def credit_purchase(session: Session, user_id: uuid.UUID, purchase: Purchase) -> bool:
     """Credits a verified store purchase to the user, once. Returns whether
     it was credited now (False: it already was, to them). Raises
     PurchaseForOtherAccount if the app bought it for someone else, and

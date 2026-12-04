@@ -25,21 +25,11 @@ from appstoreserverlibrary.models.Type import Type
 from appstoreserverlibrary.signed_data_verifier import SignedDataVerifier
 
 from app.config import get_settings
+from app.services.purchases import PRODUCTS, PurchaseNotVerified
+
+__all__ = ["PRODUCTS", "PurchaseNotVerified", "StoreKitVerifier", "VerifiedPurchase"]
 
 ROOT_CERTIFICATE = Path(__file__).parent.parent / "certs" / "AppleRootCA-G3.cer"
-
-# The credits each product buys, in cents: one consumable per amount on
-# offer. Must match App Store Connect and the app's Wravel.storekit.
-PRODUCTS: dict[str, int] = {
-    "app.wravel.credits.500": 500,
-    "app.wravel.credits.1500": 1_500,
-    "app.wravel.credits.2500": 2_500,
-    "app.wravel.credits.5000": 5_000,
-}
-
-
-class PurchaseNotVerified(Exception):
-    pass
 
 
 @dataclass(frozen=True)
