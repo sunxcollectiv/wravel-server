@@ -13,7 +13,15 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Stored lowercased; the schema layer normalises on the way in.
     email: Mapped[str] = mapped_column(String(320), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    # What they go by in the app: rosters, notifications ("Sun added you…").
     display_name: Mapped[str] = mapped_column(String(120))
+    # Their legal name, as on their passport and so on their bookings: the
+    # given names split into first and middle, then the surname. All optional
+    # (some passports have no surname; put every given name in first/middle).
+    # Only the account itself and admins see these.
+    first_name: Mapped[str | None] = mapped_column(String(120))
+    middle_name: Mapped[str | None] = mapped_column(String(120))
+    last_name: Mapped[str | None] = mapped_column(String(120))
     avatar_url: Mapped[str | None] = mapped_column(String(2048))
     # When they proved the address is theirs (POST /auth/verify-email). Until
     # then they can't log in, nobody finds them by email, and they hold no

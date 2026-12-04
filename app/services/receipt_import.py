@@ -20,7 +20,7 @@ out of scope.
 Who each item is for is worked out against the chosen trip's roster rather than
 assumed to be the owner, who may be passing on someone else's booking (see
 `app.services.passengers`): the travelers the booking names, matched to members
-by email and then display name; for an email with none of those on the trip, the
+by email, then legal name, then display name; for an email with none of those on the trip, the
 first sender along its forwarding chain who is; failing that, the owner. The
 owner stays the item's creator either way.
 

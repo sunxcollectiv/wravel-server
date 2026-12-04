@@ -146,7 +146,8 @@ def test_grant_validation(client, make_user, admin):
 def test_balance_is_not_on_the_user_profile(client, make_user):
     sun = make_user("sun")
     assert set(client.get("/users/me", headers=sun).json()) == {
-        "id", "email", "display_name", "avatar_url", "created_at"
+        "id", "email", "display_name", "first_name", "middle_name", "last_name",
+        "avatar_url", "created_at",
     }
 
 

@@ -99,6 +99,10 @@ class ExtractedTraveler(BaseModel):
     import (see app.services.passengers), by email first and then by name."""
 
     name: str | None = None
+    # The family name, only when the booking marks which part it is (before
+    # the slash or comma, or a field labeled so); null otherwise. The one
+    # part of a name whose role is known for sure.
+    surname: str | None = None
     email: str | None = None
 
 
@@ -185,7 +189,7 @@ exactly this shape:
            "guests": int|null, "confirmation_number": str|null}
         ]
       } (lodging only, else null),
-      "travelers": [{"name": str|null, "email": str|null}]
+      "travelers": [{"name": str|null, "surname": str|null, "email": str|null}]
     }
   ]
 }
@@ -224,9 +228,19 @@ booking names the room ("Room 1"), else null.
 - travelers: the people THIS item is booked for, as the booking itself names \
 them: a flight's or train's passengers, a stay's guests, the name a \
 reservation, rental or ticket is under. One entry per person. name = their \
-full name in natural order, given name(s) then family name ("CHEN/SUN MR" is \
-"Sun Chen"), without titles. email = that person's own address when the \
-booking shows it: next to them (the passenger's or guest's contact email), or \
+full name as the booking prints it, every part kept, written given name(s) then \
+family name ("CHEN/SUN WEI MR" is "Sun Wei Chen"), without titles. Issuers \
+order names differently (family name first or last); only reorder when the \
+booking shows which part is the family name, else keep its order. Never add or \
+expand a part it doesn't print: a middle name it leaves out stays out, an \
+initial stays an initial ("Sun W Chen"), and parts it runs together stay \
+together ("CHEN/SUNWEI" is "Sunwei Chen", "SUNWEICHEN" is "Sunweichen"). \
+surname = the family name exactly as printed, ONLY when the booking marks it: \
+the part before the slash ("CHEN/SUN" has surname "Chen") or before the comma \
+("Chen, Sun Wei"), or a field labeled surname, last name or family name; else \
+null. Never infer it from word order or from what looks like a family name: \
+in "Sun Wei Chen" with no such mark, surname is null. email = that person's \
+own address when the booking shows it: next to them (the passenger's or guest's contact email), or \
 as the address the provider's ORIGINAL confirmation was sent to ("To: ...", in \
 an email's quoted headers or visible in a screenshot of it) when that \
 confirmation is plainly theirs: it greets them by name, or they are the only \

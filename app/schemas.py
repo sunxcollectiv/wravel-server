@@ -1,3 +1,5 @@
+import re
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal, Self
@@ -45,6 +47,85 @@ Url = Annotated[str, Field(max_length=2048)]
 Tag = Annotated[str, Field(min_length=1, max_length=60)]
 
 
+DISPLAY_NAME_MAX = 50
+LEGAL_NAME_PART_MAX = 60
+
+# Invisible or control characters: direction overrides and zero-width
+# characters can disguise a name ("Sun" spelled to look like someone else's)
+# or break the layout of anywhere it's shown. The zero-width joiner stays,
+# for emoji built of several (family, skin tones).
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"})
+_ZERO_WIDTH_JOINER = "\u200d"
+_LINK = re.compile(r"://|\bwww\.", re.IGNORECASE)
+
+
+def _clean_display_name(value: str) -> str:
+    """What people see a person called, by everyone on their trips, in
+    notifications and on rosters: trimmed, inner spaces collapsed, at most
+    DISPLAY_NAME_MAX characters, with a letter or digit in it. Emoji are
+    fine; invisible characters and links aren't, since it's shown to others
+    with no say in it."""
+    value = " ".join(unicodedata.normalize("NFC", value).split())
+    if not value:
+        raise ValueError("can't be blank")
+    if len(value) > DISPLAY_NAME_MAX:
+        raise ValueError(f"at most {DISPLAY_NAME_MAX} characters")
+    if any(
+        unicodedata.category(ch) in _HIDDEN_CATEGORIES and ch != _ZERO_WIDTH_JOINER
+        for ch in value
+    ):
+        raise ValueError("can't contain invisible or control characters")
+    if not any(ch.isalnum() for ch in value):
+        raise ValueError("needs at least one letter or digit")
+    if _LINK.search(value):
+        raise ValueError("can't contain a link")
+    return value
+
+
+DisplayName = Annotated[str, AfterValidator(_clean_display_name)]
+
+# Typographic apostrophes, stored as the plain one airlines print.
+_APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "`": "'"})
+_LEGAL_SEPARATORS = frozenset(" -'")
+
+
+def _is_latin_letter(ch: str) -> bool:
+    return unicodedata.category(ch).startswith("L") and "LATIN" in unicodedata.name(ch, "")
+
+
+def _clean_legal_name_part(value: str | None) -> str | None:
+    """One part of a legal name (first, middle or last), as on the passport's
+    Latin-script name: Latin letters, accents included ("José", "Müller"),
+    joined by single spaces, hyphens or apostrophes. Nothing else: digits,
+    other punctuation and other scripts don't appear on a booking, which
+    prints passport names in plain letters (matching folds the accents
+    away). Trimmed; blank means none, so a PATCH with "" clears it as null
+    does."""
+    if value is None:
+        return None
+    value = " ".join(unicodedata.normalize("NFC", value).translate(_APOSTROPHES).split())
+    if not value:
+        return None
+    if len(value) > LEGAL_NAME_PART_MAX:
+        raise ValueError(f"at most {LEGAL_NAME_PART_MAX} characters")
+    for i, ch in enumerate(value):
+        if ch in _LEGAL_SEPARATORS:
+            if i == 0 or i == len(value) - 1 or value[i - 1] in _LEGAL_SEPARATORS:
+                raise ValueError(
+                    "spaces, hyphens and apostrophes go between letters, one at a time"
+                )
+        elif not (_is_latin_letter(ch) or (i and unicodedata.combining(ch))):
+            raise ValueError(
+                "use the Latin letters of the name on your passport, with spaces, "
+                f"hyphens or apostrophes (not {ch!r})"
+            )
+    return value
+
+
+# One part of a legal name; see `_clean_legal_name_part`.
+NamePart = Annotated[str | None, AfterValidator(_clean_legal_name_part)]
+
+
 class ReadModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -55,12 +136,19 @@ class ReadModel(BaseModel):
 class UserCreate(BaseModel):
     email: Email
     password: str = Field(min_length=8, max_length=128)
-    display_name: str = Field(min_length=1, max_length=120)
+    display_name: DisplayName
+    # Their legal name, as on their passport; all optional.
+    first_name: NamePart = None
+    middle_name: NamePart = None
+    last_name: NamePart = None
     avatar_url: Url | None = None
 
 
 class UserUpdate(BaseModel):
-    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    display_name: DisplayName | None = None
+    first_name: NamePart = None
+    middle_name: NamePart = None
+    last_name: NamePart = None
     avatar_url: Url | None = None
 
 
@@ -70,6 +158,15 @@ class UserRead(ReadModel):
     display_name: str
     avatar_url: str | None
     created_at: datetime
+
+
+class UserPrivateRead(UserRead):
+    """An account as its owner (or an admin) sees it: with their legal name,
+    which nobody else on a trip gets."""
+
+    first_name: str | None
+    middle_name: str | None
+    last_name: str | None
 
 
 class AccountDeletionRequest(BaseModel):
@@ -126,7 +223,7 @@ class AdminUserPage(BaseModel):
     """A page of users for the admin dashboard, newest first, plus the total
     across all pages for the pager."""
 
-    items: list[UserRead]
+    items: list[UserPrivateRead]
     total: int
     limit: int
     offset: int
@@ -197,7 +294,7 @@ class TokenRead(BaseModel):
 
     token: str
     expires_at: datetime
-    user: UserRead
+    user: UserPrivateRead
 
 
 # --- areas (the place-on-the-map a place sits in) ---
@@ -426,7 +523,7 @@ class TripMemberCreate(BaseModel):
     have; null clears it."""
 
     email: Email
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: DisplayName | None = None
     role: TripRole = TripRole.MEMBER
 
 
@@ -443,7 +540,7 @@ class TripMemberUpdate(BaseModel):
     """Edit one person on the roster. Leave a field out to keep it. A null
     `name` clears it; `role` can't be null. Their email can't change here."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: DisplayName | None = None
     role: TripRole | None = None
 
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from app.models import Trip
 from app.services.mail_extraction import (
     ExtractedItem,
+    ExtractedLodging,
     ExtractedPlace,
     ExtractedSegment,
     ExtractedTraveler,
@@ -32,6 +33,35 @@ def _flight(*travelers: ExtractedTraveler, sender_emails=(), confirmation="ABC12
                 origin=ExtractedPlace(name="LAX", iata_code="LAX", city="Los Angeles"),
                 destination=ExtractedPlace(name="HND", iata_code="HND", city="Tokyo"),
             )],
+        )],
+    )
+
+
+def _stay(*travelers: ExtractedTraveler) -> Extraction:
+    """A hotel stay inside JAPAN_TRIP's dates."""
+    return Extraction(
+        category="lodging", confidence=0.9, summary="Hotel stay",
+        items=[ExtractedItem(
+            kind="lodging", title="Hotel Tokyo", confirmation_number="H123",
+            start_local="2026-04-10T15:00", start_timezone="Asia/Tokyo",
+            end_local="2026-04-13T10:00", end_timezone="Asia/Tokyo",
+            place=ExtractedPlace(name="Hotel Tokyo", city="Tokyo"),
+            lodging=ExtractedLodging(property_type="hotel", guests=1),
+            travelers=list(travelers),
+        )],
+    )
+
+
+def _activity(*travelers: ExtractedTraveler) -> Extraction:
+    """A dinner reservation inside JAPAN_TRIP's dates."""
+    return Extraction(
+        category="restaurant", confidence=0.9, summary="Dinner",
+        items=[ExtractedItem(
+            kind="activity", title="Dinner at Sukiyabashi", confirmation_number="R42",
+            start_local="2026-04-11T19:00", start_timezone="Asia/Tokyo",
+            end_local="2026-04-11T21:00", end_timezone="Asia/Tokyo",
+            place=ExtractedPlace(name="Sukiyabashi", city="Tokyo"),
+            travelers=list(travelers),
         )],
     )
 
@@ -242,11 +272,24 @@ def test_image_naming_nobody_on_the_trip_is_the_uploaders(
 # --- matching ---
 
 
-def _member(id_, email, display_name=None, name=None):
-    """`display_name` is an account's; `name` is what an organizer called a
-    member who has no account."""
-    user = SimpleNamespace(email=email, display_name=display_name) if display_name else None
+def _member(id_, email, display_name=None, name=None, legal=(None, None, None)):
+    """`display_name` and `legal` (first, middle, last) are an account's;
+    `name` is what an organizer called a member who has no account."""
+    first, middle, last = legal
+    user = (
+        SimpleNamespace(
+            email=email, display_name=display_name,
+            first_name=first, middle_name=middle, last_name=last,
+        )
+        if display_name
+        else None
+    )
     return SimpleNamespace(id=id_, email=email, user=user, display_name=display_name or name)
+
+
+def _who(roster, name, surname=None):
+    """The ids of the members a booking naming this person is for."""
+    return [m.id for m in match_travelers(roster, [{"name": name, "surname": surname}])]
 
 
 def test_name_tokens_ignore_order_case_accents_and_titles():
@@ -270,6 +313,106 @@ def test_an_exact_name_beats_a_partial_one_and_a_tie_matches_nobody():
     assert match_travelers([alex_kim, alex], [{"name": "Kim Alex"}]) == [alex_kim]
     other_alex = _member(3, "c@example.com", "Alex")
     assert match_travelers([alex, other_alex], [{"name": "Alex Kim"}]) == []
+
+
+def test_name_matches_an_accounts_legal_name_as_well_as_its_display_name():
+    sunny = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    bob = _member(2, "bob@example.com", "Bob")
+    roster = [sunny, bob]
+    assert _who(roster, "Sun Wei Chen", surname="CHEN") == [1]
+    assert _who(roster, "Sunny") == [1]
+    assert _who(roster, "Bob Marlowe") == [2]
+
+
+def test_legal_name_in_any_order_when_the_booking_marks_no_surname():
+    sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    assert _who([sun], "Chen Sun Wei") == _who([sun], "Wei Sun Chen") == [1]
+
+
+def test_a_middle_name_left_out_or_cut_to_an_initial_is_a_partial_fit():
+    sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    assert _who([sun], "Sun Chen") == [1]
+    assert _who([sun], "Sun W Chen", surname="Chen") == [1]
+    # ...and loses to someone it fits exactly.
+    other = _member(2, "o@example.com", "Other", legal=("Sun", None, "Chen"))
+    assert _who([sun, other], "Sun Chen") == [2]
+    # An initial on the account's side works too.
+    initial = _member(3, "i@example.com", "Ivy", legal=("Ivy", "M", "Tan"))
+    assert _who([initial], "Ivy May Tan") == [3]
+
+
+def test_the_first_name_cant_be_left_out():
+    sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    assert _who([sun], "Wei Chen", surname="Chen") == []
+
+
+def test_a_marked_surname_settles_which_name_is_the_family_name():
+    lee = _member(1, "a@example.com", "A", legal=("Lee", None, "Wong"))
+    wong = _member(2, "b@example.com", "B", legal=("Wong", None, "Lee"))
+    roster = [lee, wong]
+    assert _who(roster, "Wong Lee") == []  # either way round: a tie
+    assert _who(roster, "Wong Lee", surname="LEE") == [2]
+    assert _who(roster, "Lee Wong", surname="Wong") == [1]
+
+
+def test_a_marked_surname_that_isnt_their_last_name_rules_them_out():
+    bob = _member(1, "bob@example.com", "Bob", legal=("Robert", None, "Marlowe"))
+    assert _who([bob], "Bob Smith", surname="Smith") == []
+    assert _who([bob], "Bob Smith") == [1]  # unmarked: their display name fits
+
+
+def test_given_names_run_together():
+    sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    assert _who([sun], "Sunwei Chen", surname="CHEN") == [1]  # CHEN/SUNWEI MR
+    assert _who([sun], "Sunweimr Chen", surname="CHEN") == [1]  # CHEN/SUNWEIMR
+    mary = _member(2, "m@example.com", "M", legal=("Mary Ann", None, "Lee"))
+    assert _who([mary], "Maryann Lee") == [2]
+
+
+def test_compound_surnames_with_or_without_the_hyphen():
+    ana = _member(1, "a@example.com", "Ana", legal=("Ana", None, "García-López"))
+    assert _who([ana], "Ana Garcialopez", surname="GARCIALOPEZ") == [1]
+    assert _who([ana], "Ana Garcia Lopez") == [1]
+
+
+def test_accented_legal_names_match_however_a_booking_writes_them_in_plain_letters():
+    ana = _member(1, "a@example.com", "Ana", legal=("Ana", None, "López"))
+    assert _who([ana], "LOPEZ/ANA", surname="LOPEZ") == [1]
+    assert _who([ana], "Ana López") == [1]
+    hans = _member(2, "h@example.com", "Hans", legal=("Hans", None, "Müller"))
+    assert _who([hans], "Hans Muller", surname="MULLER") == [2]
+    assert _who([hans], "Hans Mueller", surname="MUELLER") == [2]
+    assert _who([hans], "MUELLERHANS") == [2]
+    soren = _member(3, "s@example.com", "S", legal=("Søren", None, "Kierkegaard"))
+    assert _who([soren], "Soren Kierkegaard") == _who([soren], "Soeren Kierkegaard") == [3]
+    lukasz = _member(4, "l@example.com", "L", legal=("Łukasz", None, "Øster"))
+    assert _who([lukasz], "Lukasz Oster", surname="OSTER") == [4]
+
+
+def test_a_name_run_all_together_is_the_last_resort():
+    sun = _member(1, "sun@example.com", "Sunny", legal=("Sun", "Wei", "Chen"))
+    bob = _member(2, "bob@example.com", "Bob Marlowe")
+    roster = [sun, bob]
+    for mashed in ("SUNWEICHEN", "CHENSUNWEI", "CHENSUNMR", "SUNCHEN"):
+        assert _who(roster, mashed) == [1], mashed
+    assert _who(roster, "MARLOWEBOB") == _who(roster, "BOBMARLOWE") == [2]
+    assert _who(roster, "SUNCHENG") == []
+    # Only when no name fits otherwise: here a display name does.
+    nick = _member(3, "n@example.com", "Sunchen")
+    assert _who([sun, nick], "SUNCHEN") == [3]
+
+
+def test_a_tie_on_legal_names_matches_nobody_rather_than_a_display_name():
+    one = _member(1, "a@example.com", "Alex", legal=("Alex", None, "Kim"))
+    two = _member(2, "b@example.com", "Alex Kim", legal=("Alex", None, "Kim"))
+    assert _who([one, two], "Alex Kim") == []
+
+
+def test_legal_names_are_tried_before_display_names():
+    # Even a partial legal fit beats an exact display name.
+    nickname = _member(1, "a@example.com", "Alex Kim")
+    legal = _member(2, "b@example.com", "AK", legal=("Alex", "Morgan", "Kim"))
+    assert _who([nickname, legal], "Alex Kim", surname="KIM") == [2]
 
 
 def test_a_member_with_no_account_and_no_name_is_never_matched_by_name():
@@ -304,3 +447,68 @@ def test_sender_chain_takes_the_earliest_member():
     chain = ["noreply@airline.example", None, "Bob <bob@example.com>", "sun@example.com"]
     assert match_sender([sun, bob], chain) is bob
     assert match_sender([sun, bob], ["nobody@example.com"]) is None
+
+
+# --- legal names, for every kind of item ---
+
+
+def _legal_named_bob(client, make_user, make_trip, add_member):
+    """Sun's trip, with Bob on it going by "Bobby" but legally Robert Lee Marlowe."""
+    sun, bob = make_user("sun"), make_user("bob")
+    client.patch(
+        "/users/me",
+        json={"display_name": "Bobby", "first_name": "Robert", "middle_name": "Lee",
+              "last_name": "Marlowe"},
+        headers=bob,
+    )
+    trip = make_trip(sun)
+    add_member(trip["id"], sun, bob)
+    return sun, trip
+
+
+def test_flight_goes_to_the_member_with_that_legal_name(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    _upload(client, image_extractor, sun, _flight(ExtractedTraveler(name="MARLOWE/ROBERT MR")))
+    assert _for(client, trip, sun) == ["bob@example.com"]
+
+
+def test_stay_goes_to_the_guest_with_that_legal_name(
+    client, make_user, admin, make_trip, add_member, resend, mail_extractor
+):
+    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    _forward(client, admin, resend, mail_extractor, sun, _stay(ExtractedTraveler(name="Robert Marlowe")))
+    assert _for(client, trip, sun) == ["bob@example.com"]
+
+
+def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    _upload(
+        client, image_extractor, sun, _activity(ExtractedTraveler(name="Robert Lee Marlowe"))
+    )
+    assert _for(client, trip, sun) == ["bob@example.com"]
+
+
+def test_display_name_still_matches_when_no_legal_name_fits(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    _upload(client, image_extractor, sun, _activity(ExtractedTraveler(name="Bobby")))
+    assert _for(client, trip, sun) == ["bob@example.com"]
+
+
+def test_a_marked_surname_from_the_booking_picks_between_reversed_names(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, lee, wong = make_user("sun"), make_user("lee"), make_user("wong")
+    client.patch("/users/me", json={"first_name": "Lee", "last_name": "Wong"}, headers=lee)
+    client.patch("/users/me", json={"first_name": "Wong", "last_name": "Lee"}, headers=wong)
+    trip = make_trip(sun)
+    add_member(trip["id"], sun, lee)
+    add_member(trip["id"], sun, wong)
+    traveler = ExtractedTraveler(name="Wong Lee", surname="LEE")  # LEE/WONG MR
+    _upload(client, image_extractor, sun, _stay(traveler))
+    assert _for(client, trip, sun) == ["wong@example.com"]

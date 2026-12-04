@@ -7,7 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, Now, SessionDep
 from app.models import User
-from app.schemas import AccountDeletionEligibility, AccountDeletionRequest, UserRead, UserUpdate
+from app.schemas import (
+    AccountDeletionEligibility,
+    AccountDeletionRequest,
+    UserPrivateRead,
+    UserRead,
+    UserUpdate,
+)
 from app.security import verify_password
 from app.services import account_deletion
 from app.services.account_deletion import AccountDeletionBlocked
@@ -15,15 +21,16 @@ from app.services.account_deletion import AccountDeletionBlocked
 router = APIRouter(prefix="/users", tags=["users"])
 
 
-@router.get("/me", response_model=UserRead)
+@router.get("/me", response_model=UserPrivateRead)
 def read_me(user: CurrentUser) -> User:
-    """The signed-in account."""
+    """The signed-in account, with its legal name (which only it sees)."""
     return user
 
 
-@router.patch("/me", response_model=UserRead)
+@router.patch("/me", response_model=UserPrivateRead)
 def update_me(payload: UserUpdate, user: CurrentUser, session: SessionDep) -> User:
-    """Update the signed-in account's own profile (display name, avatar)."""
+    """Update the signed-in account's own profile: display name, legal name
+    (first, middle, last; null or "" clears one), avatar."""
     changes = payload.model_dump(exclude_unset=True)
     if changes.get("display_name", "") is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "display_name cannot be null")
@@ -81,7 +88,7 @@ def find_users(email: str, _: CurrentUser, session: SessionDep) -> list[User]:
 
 @router.get("/{user_id}", response_model=UserRead)
 def read_user(user_id: uuid.UUID, _: CurrentUser, session: SessionDep) -> User:
-    """The public profile of one user by id."""
+    """The public profile of one user by id (no legal name)."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
