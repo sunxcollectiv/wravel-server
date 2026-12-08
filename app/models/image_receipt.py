@@ -27,7 +27,7 @@ class ImageReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     import stage are the same shape as email's.
     """
 
-    # "r_" groups the received-source tables (r_email_receipts, r_images, …).
+    # "r_" groups the received-source tables (r_email, r_images, …).
     __tablename__ = "r_images"
 
     # The uploader, whose trips import matches against. Set when a user uploads
