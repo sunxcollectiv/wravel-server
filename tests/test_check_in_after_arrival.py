@@ -1,0 +1,128 @@
+"""An imported stay checks in 90 minutes after its people land that day, so a
+fresh import never puts the hotel before the flight that gets them there."""
+from app.services.mail_extraction import (
+    ExtractedItem,
+    ExtractedLodging,
+    ExtractedPlace,
+    ExtractedSegment,
+    Extraction,
+)
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def _flight_item(lands: str) -> ExtractedItem:
+    return ExtractedItem(
+        kind="transit", transit_mode="flight", title="Flight LAX to Tokyo",
+        confirmation_number="ABC123",
+        segments=[ExtractedSegment(
+            transit_mode="flight", carrier="ANA", flight_number="NH105",
+            start_local="2026-04-09T11:00", start_timezone="America/Los_Angeles",
+            end_local=lands, end_timezone="Asia/Tokyo",
+            origin=ExtractedPlace(name="LAX", iata_code="LAX", city="Los Angeles"),
+            destination=ExtractedPlace(name="HND", iata_code="HND", city="Tokyo"),
+        )],
+    )
+
+
+# Booked from 15:00 on the 10th, the conventional check-in.
+STAY_ITEM = ExtractedItem(
+    kind="lodging", title="Hotel Tokyo", confirmation_number="H123",
+    start_local="2026-04-10T15:00", start_timezone="Asia/Tokyo",
+    end_local="2026-04-13T11:00", end_timezone="Asia/Tokyo",
+    place=ExtractedPlace(name="Hotel Tokyo", city="Tokyo"),
+    lodging=ExtractedLodging(property_type="hotel", guests=1),
+)
+
+
+def _flight(lands: str = "2026-04-10T17:30") -> Extraction:
+    return Extraction(category="flight", confidence=0.95, summary="Flight", items=[_flight_item(lands)])
+
+
+STAY = Extraction(category="lodging", confidence=0.9, summary="Hotel", items=[STAY_ITEM])
+
+
+def _upload(client, image_extractor, uploader, extraction) -> None:
+    image_extractor.result = extraction
+    response = client.post(
+        "/received/images/process", files={"file": ("b.png", PNG, "image/png")}, headers=uploader
+    )
+    assert response.status_code == 201 and response.json()["outcome"] == "placed", response.text
+
+
+def _check_in(client, trip, viewer) -> str:
+    items = client.get(f"/trips/{trip['id']}/items", headers=viewer).json()
+    [stay] = [item for item in items if item["kind"] == "lodging"]
+    return stay["starts_at"]
+
+
+def test_a_stay_checks_in_90_minutes_after_its_guest_lands(
+    client, make_user, make_trip, image_extractor
+):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, _flight(lands="2026-04-10T17:30"))
+    _upload(client, image_extractor, sun, STAY)
+    assert _check_in(client, trip, sun) == "2026-04-10T19:00:00"
+
+
+def test_an_early_landing_checks_in_early_too(client, make_user, make_trip, image_extractor):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, _flight(lands="2026-04-10T08:00"))
+    _upload(client, image_extractor, sun, STAY)
+    assert _check_in(client, trip, sun) == "2026-04-10T09:30:00"
+
+
+def test_a_late_landing_still_checks_in_that_day(client, make_user, make_trip, image_extractor):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, _flight(lands="2026-04-10T23:15"))
+    _upload(client, image_extractor, sun, STAY)
+    assert _check_in(client, trip, sun) == "2026-04-10T23:59:00"
+
+
+def test_a_stay_booked_with_its_flight_checks_in_after_it(
+    client, make_user, make_trip, image_extractor
+):
+    # One booking, the stay listed first: the flight is placed before it.
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    package = Extraction(
+        category="other", confidence=0.9, summary="Package",
+        items=[STAY_ITEM, _flight_item("2026-04-10T17:30")],
+    )
+    _upload(client, image_extractor, sun, package)
+    assert _check_in(client, trip, sun) == "2026-04-10T19:00:00"
+
+
+def test_someone_elses_landing_doesnt_move_the_stay(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, bob = make_user("sun"), make_user("bob")
+    trip = make_trip(sun)
+    add_member(trip["id"], sun, bob)
+    _upload(client, image_extractor, bob, _flight())  # Bob's flight, just for him
+    _upload(client, image_extractor, sun, STAY)  # Sun's stay, just for her
+    assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"
+
+
+def test_a_landing_on_another_day_doesnt_move_the_stay(
+    client, make_user, make_trip, image_extractor
+):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, _flight(lands="2026-04-11T08:00"))
+    _upload(client, image_extractor, sun, STAY)
+    assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"
+
+
+def test_a_flight_imported_after_the_stay_leaves_it_alone(
+    client, make_user, make_trip, image_extractor
+):
+    # Set once, on the stay's own import; nothing follows the flight.
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, STAY)
+    _upload(client, image_extractor, sun, _flight())
+    assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"
