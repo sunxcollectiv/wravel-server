@@ -126,3 +126,27 @@ def test_a_flight_imported_after_the_stay_leaves_it_alone(
     _upload(client, image_extractor, sun, STAY)
     _upload(client, image_extractor, sun, _flight())
     assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"
+
+
+def test_returning_a_rental_car_that_day_doesnt_move_the_stay(
+    client, make_user, make_trip, image_extractor
+):
+    # A rental's end is its drop-off, not a landing.
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    rental = Extraction(
+        category="car_rental", confidence=0.9, summary="Car",
+        items=[ExtractedItem(
+            kind="transit", transit_mode="car_rental", title="Car hire",
+            segments=[ExtractedSegment(
+                transit_mode="car_rental",
+                start_local="2026-04-09T10:00", start_timezone="Asia/Tokyo",
+                end_local="2026-04-10T17:30", end_timezone="Asia/Tokyo",
+                origin=ExtractedPlace(name="Narita rental desk", city="Narita"),
+                destination=ExtractedPlace(name="Tokyo rental desk", city="Tokyo"),
+            )],
+        )],
+    )
+    _upload(client, image_extractor, sun, rental)
+    _upload(client, image_extractor, sun, STAY)
+    assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"

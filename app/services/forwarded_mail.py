@@ -143,7 +143,9 @@ def _header_block(lines: list[str], start: int, marked: bool) -> _Layer | None:
             if to is None and (to_line := _TO.match(lines[i])):
                 to = to_line.group(1).strip() or None
     else:
-        end = min(last_key + 2, len(lines))  # no blank line: allow one wrapped value
+        # No blank line closes it: end at its last header, rather than risk
+        # taking the message's first line for a wrapped header value.
+        end = last_key + 1
     if others < 2:
         return None
     return _Layer(sender, end, to)
@@ -238,9 +240,10 @@ class _VisibleText(HTMLParser):
 
     def __init__(self, html: str) -> None:
         super().__init__(convert_charrefs=True)
-        self._line_starts = [0]
-        for line in html.splitlines(keepends=True):
-            self._line_starts.append(self._line_starts[-1] + len(line))
+        # Where each line starts, as getpos() counts lines: at "\n" only. (Not
+        # splitlines(), which also breaks at "\r", form feeds and U+2028 and so
+        # would shift every offset after one.)
+        self._line_starts = [0, *(found.end() for found in re.finditer("\n", html))]
         self._html = html
         self._hidden = 0
         self.chunks: list[str] = []

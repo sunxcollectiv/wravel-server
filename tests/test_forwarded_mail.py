@@ -221,3 +221,27 @@ def test_a_stored_payload_with_no_senders_keeps_falling_back_to_claudes_chain():
 def test_nothing_to_do_for_a_missing_or_already_stripped_payload():
     assert strip_stored_payload(None) is None
     assert strip_stored_payload(strip_forwarding({"text": FORWARDED})) is None
+
+
+def test_html_line_separators_dont_shift_the_cut():
+    # U+2028, form feeds and lone carriage returns aren't line breaks to the
+    # HTML parser; counting them as such would move the cut.
+    booking = "<p>" + "Your reservation is confirmed, confirmation ABC123. " * 6 + "</p>"
+    headers = (
+        '<div class="gmail_quote"><div class="gmail_attr">---------- Forwarded message ---------<br>\n'
+        "From: Hotel &lt;stay@hotel.example&gt;<br>\nDate: Thu<br>\nSubject: Stay<br>\n"
+        "To: &lt;sun@example.com&gt;<br>\n</div><br><br>\n"
+    )
+    for separator in ("\u2028", "\x0c", "\r"):
+        note = f"<div>see{separator}below\n</div>\n" * 5
+        out = strip_forwarding({"html": f"{note}{headers}{booking}</div>"})
+        assert out["html"] == f"<br><br>\n{booking}</div>", repr(separator)
+
+
+def test_a_message_right_under_its_headers_keeps_its_first_line():
+    body = "BOOKING CONFIRMED: ABC123\n" + BOOKING
+    out = _text(
+        "---------- Forwarded message ---------\nFrom: Hotel <stay@hotel.example>\n"
+        f"Date: Thu, Dec 3, 2026\nSubject: Stay\nTo: <sun@example.com>\n{body}"
+    )
+    assert out["text"] == body

@@ -29,8 +29,9 @@ gets the conventional times — check-in 15:00, check-out 11:00 — rather than
 midnight; one with no check-out (or a same-day one) is assumed to be one
 night. When its people land on the check-in day, it checks in 90 minutes
 after the last of them does instead, so a fresh import never puts the hotel
-before the flight that gets them there (see `_check_in_after_arrival`); its details (property type, phone, cancellation deadline) are
-cleaned up onto the item's lodging row, and what it says about rooms becomes
+before the flight that gets them there (see `_check_in_after_arrival`). Its
+details (property type, phone, cancellation deadline) are cleaned up onto the
+item's lodging row, and what it says about rooms becomes
 the item's rooms (see `_rooms`). It's all the user's to edit afterwards.
 """
 from __future__ import annotations
@@ -40,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.trip_items import build_trip_item
@@ -49,6 +50,7 @@ from app.models import (
     EmailReceiptStatus,
     ImageReceipt,
     LodgingType,
+    TransitMode,
     Trip,
     TripItem,
     TripItemKind,
@@ -361,8 +363,9 @@ def _check_in_after_arrival(
 ) -> TripItemCreate:
     """An imported stay whose people land on its check-in day, with its
     check-in moved to CHECK_IN_AFTER_ARRIVAL after the latest of those
-    arrivals (the trip's transit items sharing a participant with the stay),
-    in place of the booked or conventional time. Kept on the check-in day: a
+    arrivals (the trip's transit items sharing a participant with the stay;
+    not car rentals, whose end is a drop-off, not a landing), in place of the
+    booked or conventional time. Kept on the check-in day: a
     landing late enough to push it past midnight checks in at 23:59.
 
     Worked out once, as the stay is imported, and stored like any other time:
@@ -373,24 +376,22 @@ def _check_in_after_arrival(
     people = {participant.member_id for participant in payload.participants or []}
     if not people:
         return payload
-    day = payload.starts_at.date()
-    arrivals = [
-        arrival
-        for arrival in session.scalars(
-            select(TripItem.ends_at)
-            .join(TripItem.participants)
-            .where(
-                TripItem.trip_id == trip.id,
-                TripItem.kind == TripItemKind.TRANSIT,
-                TripItemParticipant.member_id.in_(people),
-                TripItem.ends_at.is_not(None),
-            )
+    day = datetime.combine(payload.starts_at.date(), time(0))
+    last_arrival = session.scalar(
+        select(func.max(TripItem.ends_at))
+        .join(TripItem.participants)
+        .where(
+            TripItem.trip_id == trip.id,
+            TripItem.kind == TripItemKind.TRANSIT,
+            TripItem.transit_mode.is_distinct_from(TransitMode.CAR_RENTAL),
+            TripItemParticipant.member_id.in_(people),
+            TripItem.ends_at >= day,
+            TripItem.ends_at < day + timedelta(days=1),
         )
-        if arrival.date() == day
-    ]
-    if not arrivals:
+    )
+    if last_arrival is None:
         return payload
-    check_in = min(max(arrivals) + CHECK_IN_AFTER_ARRIVAL, datetime.combine(day, time(23, 59)))
+    check_in = min(last_arrival + CHECK_IN_AFTER_ARRIVAL, day.replace(hour=23, minute=59))
     return payload.model_copy(update={"starts_at": check_in})
 
 
