@@ -27,11 +27,11 @@ from app.models import (
     Trip,
     TripItem,
     TripItemKind,
-    TripItemVisibility,
     TripMember,
     User,
 )
 from app.services.item_edits import legs_state, lodging_state, rooms_state
+from app.services.item_visibility import hides_details
 from app.services.notifications import and_list, notify, trip_audience
 
 # How each change reads in a list, in the order they're listed.
@@ -181,11 +181,12 @@ def notify_item_created(session: Session, trip: Trip, item: TripItem, actor: Use
     """Tell the trip about a new item: "Sun added Dinner on Nov 12". Call after
     adding it to the session, before committing. Returns how many people were
     notified. Name and day only, so it suits every visibility, though an
-    untitled closed item is named by its kind to those who can't see its place."""
+    untitled closed item is named by its kind to those who can't see its place
+    (see item_visibility.hides_details)."""
     session.flush()  # the item's id, and its participant rows for the audience
     audience = set(trip_audience(session, trip, item))
     outsiders: set[uuid.UUID] = set()
-    if item.visibility is TripItemVisibility.CLOSED:
+    if hides_details(item):
         outsiders = audience - _user_ids(
             session, frozenset(p.member_id for p in item.participants)
         )
@@ -235,7 +236,7 @@ def notify_item_updated(
         )
 
     told_in_full = audience - added
-    if item.visibility is TripItemVisibility.CLOSED:
+    if hides_details(item):
         told_in_full &= participants
         outsiders = audience - participants
         seen = [key for key in changes if key in _SEEN_WHEN_CLOSED]

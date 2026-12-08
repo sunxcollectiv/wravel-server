@@ -85,7 +85,9 @@ class TripItemVisibility(StrEnum):
 
     PRIVATE = "private"  # nothing: the item doesn't exist for them
     OPEN = "open"  # everything
-    CLOSED = "closed"  # that something is on, and when: its kind, title and times
+    # That something is on, and when: its kind, title and times. Except
+    # transit, which shows in full to everyone (see item_visibility).
+    CLOSED = "closed"
 
 
 class RsvpStatus(StrEnum):

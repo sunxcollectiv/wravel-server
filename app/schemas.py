@@ -1041,13 +1041,21 @@ class ItineraryEntry(BaseModel):
     """A trip item at one spot in a day's timeline. An item with distinct ends is
     split into one entry per end: `phase` says which this stands for —
     `departure`/`arrival` for transit, `check_in`/`check_out` for lodging — and
-    the client leans on that end's time and place. A transit with layovers also
+    the client leans on that end's time and place. From API version
+    2026-12-07 (see app.api_versions), a multi-leg transit gets a `departure`
+    per leg, each naming its leg by
+    `segment_id`; before that, one `departure` and no `segment_id`. It also
     gets a server-made `layover` entry per stop between its legs, carrying the
     airport it waits at and how long, the same way lodging gets a `check_out`
     card. `phase` is null for everything else."""
 
     item: TripItemRead
     phase: Literal["departure", "arrival", "check_in", "check_out", "layover"] | None = None
+    # On a transit entry, the leg (one of `item.segments`) it is about: for a
+    # `departure` the leg that leaves (every leg gets one), for a `layover` the
+    # leg that lands at the stop, for an `arrival` the last leg. Null for
+    # anything else, and always before API version 2026-12-07.
+    segment_id: uuid.UUID | None = None
     # Set only on a `layover` entry: where you wait and for how many minutes.
     layover_place: PlaceRead | None = None
     layover_minutes: int | None = None

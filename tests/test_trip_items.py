@@ -13,6 +13,8 @@ from app.models import (
     TripItemTransitSegment,
 )
 
+V2 = {"X-Wravel-API-Version": "2026-12-07"}  # per-leg departures and segment_id
+
 
 def _place(client, headers, admin, **fields):
     """Register a stub from a Google id (as the user), then fill in the given
@@ -601,13 +603,22 @@ def test_multi_leg_transit_shows_layovers(client, make_user, admin, make_trip):
     assert flight["end_place"]["name"] == "ITM"
     assert [leg["position"] for leg in flight["segments"]] == [0, 1]
 
-    days = {day["date"]: day for day in client.get(f"{url}/itinerary", headers=sun).json()["days"]}
+    days = {day["date"]: day for day in client.get(f"{url}/itinerary", headers={**sun, **V2}).json()["days"]}
     assert [(e["phase"], e.get("layover_place")) for e in days["2026-04-08"]["items"]] == [
         ("departure", None)
     ]
-    # Lands at HND 05:00, leaves 09:00: a 4-hour layover, then arrives at 10:30.
-    layover, arrival = days["2026-04-10"]["items"]
+    # Lands at HND 05:00, leaves 09:00: a 4-hour layover, then the second leg
+    # departs and arrives at 10:30.
+    layover, second_departure, arrival = days["2026-04-10"]["items"]
     assert layover["phase"] == "layover"
+    assert second_departure["phase"] == "departure"
+    # Each transit entry names its leg: the departing leg, the inbound leg at the
+    # stop, the last leg on arrival.
+    first_leg, second_leg = (leg["id"] for leg in flight["segments"])
+    assert days["2026-04-08"]["items"][0]["segment_id"] == first_leg
+    assert layover["segment_id"] == first_leg
+    assert second_departure["segment_id"] == second_leg
+    assert arrival["segment_id"] == second_leg
     assert layover["layover_place"]["name"] == "HND"
     assert layover["layover_minutes"] == 240
     # The layover zone comes from the matching segment zones (land + take off at HND).
@@ -629,8 +640,105 @@ def test_multi_leg_transit_shows_layovers(client, make_user, admin, make_trip):
     assert patched.status_code == 200, patched.text
     assert len(patched.json()["segments"]) == 1
     assert patched.json()["starts_at"] == "2026-04-08T22:00:00"
-    again = {d["date"]: d for d in client.get(f"{url}/itinerary", headers=sun).json()["days"]}
+    again = {d["date"]: d for d in client.get(f"{url}/itinerary", headers={**sun, **V2}).json()["days"]}
     assert [e["phase"] for e in again["2026-04-10"]["items"]] == ["arrival"]  # no layover now
+
+
+def test_each_leg_departs_on_its_own_local_day(client, make_user, admin, make_trip):
+    """Every leg gets a departure entry, filed under the date it leaves in its own
+    start zone: a layover that runs past midnight puts the next leg on the next day."""
+    sun = make_user("sun")
+    url = f"/trips/{make_trip(sun)['id']}"
+    created = client.post(
+        f"{url}/items",
+        json={
+            "kind": "transit", "title": "JFK to Bangkok via Dubai",
+            "segments": [
+                {"starts_at": "2026-04-08T10:40:00", "start_timezone": "America/New_York",
+                 "ends_at": "2026-04-09T22:10:00", "end_timezone": "Asia/Dubai"},
+                {"starts_at": "2026-04-10T01:30:00", "start_timezone": "Asia/Dubai",
+                 "ends_at": "2026-04-10T10:40:00", "end_timezone": "Asia/Bangkok"},
+            ],
+        },
+        headers=sun,
+    )
+    assert created.status_code == 201, created.text
+    first_leg, second_leg = (leg["id"] for leg in created.json()["segments"])
+    days = {d["date"]: d for d in client.get(f"{url}/itinerary", headers={**sun, **V2}).json()["days"]}
+
+    def timeline(date):
+        return [(e["phase"], e["segment_id"]) for e in days[date]["items"]]
+
+    assert timeline("2026-04-08") == [("departure", first_leg)]
+    assert timeline("2026-04-09") == [("layover", first_leg)]
+    assert days["2026-04-09"]["items"][0]["layover_minutes"] == 200
+    assert timeline("2026-04-10") == [("departure", second_leg), ("arrival", second_leg)]
+
+
+def test_apps_pinned_before_per_leg_departures_keep_one(client, make_user, admin, make_trip):
+    """Apps that send no X-Wravel-API-Version (released before it existed), or a
+    date before 2026-12-07, get the shape they were built for: only the first
+    leg's departure, and no segment_id. A date on or after it gets one departure
+    per leg."""
+    sun = make_user("sun")
+    url = f"/trips/{make_trip(sun)['id']}"
+    created = client.post(
+        f"{url}/items",
+        json={
+            "kind": "transit", "title": "JFK to Bangkok via Dubai",
+            "segments": [
+                {"starts_at": "2026-04-08T10:40:00", "start_timezone": "America/New_York",
+                 "ends_at": "2026-04-09T08:10:00", "end_timezone": "Asia/Dubai"},
+                {"starts_at": "2026-04-09T09:30:00", "start_timezone": "Asia/Dubai",
+                 "ends_at": "2026-04-09T18:40:00", "end_timezone": "Asia/Bangkok"},
+            ],
+        },
+        headers=sun,
+    )
+    assert created.status_code == 201, created.text
+
+    def timeline(version=None):
+        headers = sun if version is None else {**sun, "X-Wravel-API-Version": version}
+        days = client.get(f"{url}/itinerary", headers=headers).json()["days"]
+        return [(e["phase"], e["segment_id"]) for d in days for e in d["items"]]
+
+    original = [("departure", None), ("layover", None), ("arrival", None)]
+    assert timeline() == original
+    assert timeline("2026-12-06") == original
+    first_leg, second_leg = (leg["id"] for leg in created.json()["segments"])
+    per_leg = [("departure", first_leg), ("layover", first_leg),
+               ("departure", second_leg), ("arrival", second_leg)]
+    assert timeline("2026-12-07") == per_leg
+    assert timeline("2027-03-01") == per_leg  # a later pin keeps every earlier change
+    # Anything but a real YYYY-MM-DD date is refused.
+    for bad in ("2", "20261207", "2026-13-01", "2026-12-07T00:00:00"):
+        response = client.get(f"{url}/itinerary", headers={**sun, "X-Wravel-API-Version": bad})
+        assert response.status_code == 422, bad
+
+
+def test_single_leg_transit_names_its_leg(client, make_user, admin, make_trip):
+    sun = make_user("sun")
+    url = f"/trips/{make_trip(sun)['id']}"
+    flight = client.post(
+        f"{url}/items",
+        json={"kind": "transit", "title": "Hop",
+              "segments": [{"starts_at": "2026-04-10T07:00:00", "start_timezone": "Asia/Tokyo",
+                            "ends_at": "2026-04-10T08:30:00", "end_timezone": "Asia/Tokyo"}]},
+        headers=sun,
+    ).json()
+    leg = flight["segments"][0]["id"]
+    activity = client.post(
+        f"{url}/items",
+        json={"kind": "activity", "title": "Lunch", "starts_at": "2026-04-10T12:00:00",
+              "start_timezone": "Asia/Tokyo"},
+        headers=sun,
+    )
+    assert activity.status_code == 201, activity.text
+    day = next(d for d in client.get(f"{url}/itinerary", headers={**sun, **V2}).json()["days"]
+               if d["date"] == "2026-04-10")
+    assert [(e["phase"], e["segment_id"]) for e in day["items"]] == [
+        ("departure", leg), ("arrival", leg), (None, None)
+    ]
 
 
 def test_layover_timezone_comes_from_segments_without_places(client, make_user, admin, make_trip):
