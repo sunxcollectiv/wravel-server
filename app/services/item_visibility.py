@@ -3,6 +3,8 @@
 Participants always see an item in full. Everyone else on the trip goes by its
 visibility: a private item doesn't exist for them, an open one is shown in
 full, and a closed one is cut down to its kind, title and times (`redacted`).
+Closed transit is the exception: it shows in full to everyone, so whoever
+manages a booking for the group can see and fix its legs, times and places.
 Every path that returns items to a caller goes through here, the itinerary
 included, so a closed item's details never leak through a side door.
 """
@@ -11,7 +13,14 @@ import uuid
 
 from sqlalchemy import Select, or_, select
 
-from app.models import Trip, TripItem, TripItemParticipant, TripItemVisibility, TripMember
+from app.models import (
+    Trip,
+    TripItem,
+    TripItemKind,
+    TripItemParticipant,
+    TripItemVisibility,
+    TripMember,
+)
 from app.schemas import TripItemRead
 
 # What a non-participant loses on a closed item.
@@ -58,8 +67,14 @@ def visible_items_for(members: list[TripMember]) -> Select[tuple[TripItem]]:
     )
 
 
+def hides_details(item: TripItem) -> bool:
+    """Whether non-participants get only the outline of `item`: closed items,
+    except transit, which everyone on the trip sees in full."""
+    return item.visibility is TripItemVisibility.CLOSED and item.kind is not TripItemKind.TRANSIT
+
+
 def is_redacted(item: TripItem, member_id: uuid.UUID) -> bool:
-    return item.visibility is TripItemVisibility.CLOSED and not any(
+    return hides_details(item) and not any(
         row.member_id == member_id for row in item.participants
     )
 

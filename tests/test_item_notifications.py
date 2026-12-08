@@ -145,6 +145,15 @@ def test_closed_items_keep_their_details_from_non_participants(client, wedding):
     assert for_amy["data"] == {"changes": ["title"]}
 
 
+def test_closed_transit_is_told_in_full_to_everyone(client, wedding):
+    """Closed transit shows in full to the whole trip, so its changes do too."""
+    item = wedding["add"](
+        kind="transit", title="Flight home", visibility="closed", participants=("sun", "sean")
+    )
+    wedding["edit"](item, notes="Seat 14C", notify_members=True)
+    assert _bodies(client, wedding["amy"]) == ["Sun updated the notes of Flight home"]
+
+
 def test_new_participants_hear_they_were_added(client, wedding):
     item = wedding["add"](
         title="Ring shopping", visibility="private", participants=("sun", "sean")

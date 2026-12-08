@@ -112,6 +112,56 @@ def test_open_items_show_everything_to_everyone(client, wedding):
 
 def test_closed_items_show_only_what_and_when_to_non_participants(client, wedding, admin):
     url, sun, sean, amy, add = (wedding[k] for k in ("url", "sun", "sean", "amy", "add"))
+    restaurant = _place(client, sun, admin, "Sukiyabashi")
+    dinner = add(
+        sean,
+        participants=["sean"],
+        title="Anniversary dinner",
+        visibility="closed",
+        notes="Table 4",
+        confirmation_number="R123",
+        tags=["date"],
+        place_id=restaurant["id"],
+    )
+
+    # Its participant sees it all.
+    assert dinner["redacted"] is False
+    assert dinner["notes"] == "Table 4"
+
+    # Everyone else sees that something is on, and when.
+    [seen] = client.get(f"{url}/items", headers=amy).json()
+    assert seen["redacted"] is True
+    assert (seen["kind"], seen["title"], seen["visibility"]) == (
+        "activity", "Anniversary dinner", "closed"
+    )
+    assert seen["starts_at"] == dinner["starts_at"]
+    hidden = ("notes", "confirmation_number", "image_url", "place", "end_place")
+    assert all(seen[field] is None for field in hidden)
+    assert seen["tags"] == seen["participants"] == []
+    assert seen["created_by"] is None
+    assert client.get(f"{url}/items/{dinner['id']}", headers=amy).json() == seen
+
+    # The itinerary hides the same things: no places to refresh.
+    itinerary = client.get(f"{url}/itinerary", headers=amy).json()
+    [entry] = [e for day in itinerary["days"] for e in day["items"]]
+    assert entry["item"]["redacted"] is True
+    assert itinerary["stale_place_ids"] == []
+    theirs = client.get(f"{url}/itinerary", headers=sean).json()
+    assert theirs["stale_place_ids"] == [restaurant["id"]]
+
+    # Adding someone as a participant opens it up to them.
+    client.patch(
+        f"{url}/items/{dinner['id']}",
+        json={"participants": [{"member_id": wedding["ids"][n]} for n in ("sean", "amy")]},
+        headers=sean,
+    )
+    assert client.get(f"{url}/items/{dinner['id']}", headers=amy).json()["notes"] == "Table 4"
+
+
+def test_closed_transit_shows_in_full_to_everyone(client, wedding, admin):
+    """Closed doesn't hide a transit booking: whoever manages it for the group
+    needs its legs, times and places to fix it."""
+    url, sun, sean, amy, add = (wedding[k] for k in ("url", "sun", "sean", "amy", "add"))
     tokyo, seoul = _place(client, sun, admin, "Haneda"), _place(client, sun, admin, "Incheon")
     flight = add(
         sean,
@@ -121,64 +171,38 @@ def test_closed_items_show_only_what_and_when_to_non_participants(client, weddin
         visibility="closed",
         notes="Seat 12A",
         confirmation_number="PNR123",
-        tags=["work"],
         segments=[
-            {
-                "starts_at": "2026-04-16T10:00:00",
-                "ends_at": "2026-04-16T12:30:00",
-                "place_id": tokyo["id"],
-                "end_place_id": seoul["id"],
-                "carrier": "KE",
-                "flight_number": "KE2102",
-                "transit_mode": "flight",
-            },
-            {
-                "starts_at": "2026-04-16T15:00:00",
-                "ends_at": "2026-04-16T23:00:00",
-                "place_id": seoul["id"],
-                "carrier": "KE",
-                "flight_number": "KE17",
-                "transit_mode": "flight",
-            },
+            {"starts_at": "2026-04-16T10:00:00", "ends_at": "2026-04-16T12:30:00",
+             "place_id": tokyo["id"], "end_place_id": seoul["id"],
+             "carrier": "KE", "flight_number": "KE2102", "transit_mode": "flight"},
+            {"starts_at": "2026-04-16T15:00:00", "ends_at": "2026-04-16T23:00:00",
+             "place_id": seoul["id"], "carrier": "KE", "flight_number": "KE17",
+             "transit_mode": "flight"},
         ],
     )
 
-    # Its participant sees it all.
-    assert flight["redacted"] is False
-    assert flight["notes"] == "Seat 12A"
-    assert len(flight["segments"]) == 2
+    for headers in (amy, sun):  # a member and an organizer, neither on it
+        [seen] = client.get(f"{url}/items", headers=headers).json()
+        assert seen["redacted"] is False
+        assert (seen["notes"], seen["confirmation_number"]) == ("Seat 12A", "PNR123")
+        assert seen["place"]["name"] == "Haneda"
+        assert [leg["flight_number"] for leg in seen["segments"]] == ["KE2102", "KE17"]
+        assert seen == client.get(f"{url}/items/{flight['id']}", headers=headers).json()
 
-    # Everyone else sees that something is on, and when.
-    [seen] = client.get(f"{url}/items", headers=amy).json()
-    assert seen["redacted"] is True
-    assert (seen["kind"], seen["title"], seen["visibility"]) == ("transit", "Flight home", "closed")
-    assert (seen["starts_at"], seen["ends_at"]) == ("2026-04-16T10:00:00", "2026-04-16T23:00:00")
-    hidden = ("notes", "confirmation_number", "transit_mode", "image_url", "place", "end_place")
-    assert all(seen[field] is None for field in hidden)
-    assert seen["tags"] == seen["segments"] == seen["participants"] == []
-    assert seen["created_by"] is None
-    assert client.get(f"{url}/items/{flight['id']}", headers=amy).json() == seen
-
-    # The itinerary hides the same things: no layover stop, no places to refresh.
+    # ...and so does the itinerary: every leg, its layover, and its places.
     v2 = {"X-Wravel-API-Version": "2026-12-07"}
     itinerary = client.get(f"{url}/itinerary", headers={**amy, **v2}).json()
     entries = [e for day in itinerary["days"] for e in day["items"]]
-    assert [e["phase"] for e in entries] == ["departure", "arrival"]
-    assert all(e["item"]["redacted"] for e in entries)
-    assert all(e["segment_id"] is None for e in entries)  # no legs to name
-    assert itinerary["stale_place_ids"] == []
-    theirs = client.get(f"{url}/itinerary", headers={**sean, **v2}).json()
-    phases = [e["phase"] for day in theirs["days"] for e in day["items"]]
-    assert phases == ["departure", "layover", "departure", "arrival"]
-    assert set(theirs["stale_place_ids"]) == {tokyo["id"], seoul["id"]}
+    assert [e["phase"] for e in entries] == ["departure", "layover", "departure", "arrival"]
+    assert all(e["segment_id"] is not None for e in entries)
+    assert set(itinerary["stale_place_ids"]) == {tokyo["id"], seoul["id"]}
 
-    # Adding someone as a participant opens it up to them.
-    client.patch(
-        f"{url}/items/{flight['id']}",
-        json={"participants": [{"member_id": wedding["ids"][n]} for n in ("sean", "amy")]},
-        headers=sean,
+    # Anyone on the trip can fix it.
+    fixed = client.patch(
+        f"{url}/items/{flight['id']}", json={"notes": "Seat 14C"}, headers=amy
     )
-    assert client.get(f"{url}/items/{flight['id']}", headers=amy).json()["notes"] == "Seat 12A"
+    assert fixed.status_code == 200, fixed.text
+    assert fixed.json()["notes"] == "Seat 14C"
 
 
 def test_rsvps_add_you_and_clearing_keeps_you_on(client, wedding):

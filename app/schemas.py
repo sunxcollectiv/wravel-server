@@ -1054,8 +1054,7 @@ class ItineraryEntry(BaseModel):
     # On a transit entry, the leg (one of `item.segments`) it is about: for a
     # `departure` the leg that leaves (every leg gets one), for a `layover` the
     # leg that lands at the stop, for an `arrival` the last leg. Null for
-    # anything else, for transit whose legs aren't shown (redacted), and
-    # always before API version 2026-12-07.
+    # anything else, and always before API version 2026-12-07.
     segment_id: uuid.UUID | None = None
     # Set only on a `layover` entry: where you wait and for how many minutes.
     layover_place: PlaceRead | None = None

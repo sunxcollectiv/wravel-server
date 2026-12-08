@@ -68,20 +68,12 @@ def _transit_entries(
     for each stop between legs, and its arrival. Each names its leg by
     `segment_id`: the leg leaving, the leg landing at the stop, the last leg.
     Every entry is filed under its own wall time, which is local to its end of
-    the leg, so a leg leaving after midnight lands on the next day. A plain hop with no real arrival (a
-    single leg that lands at its departure time, or never) stays one unphased
-    entry, the way any other single-ended item does.
+    the leg, so a leg leaving after midnight lands on the next day. A plain hop
+    with no real arrival (a single leg that lands at its departure time, or
+    never) stays one unphased entry, the way any other single-ended item does.
 
-    A redacted booking shows only its own departure and arrival, with no
-    `segment_id`: its legs, and so its layovers, are among the details hidden."""
-    if read.redacted:
-        if item.ends_at is None or item.ends_at == item.starts_at:
-            return [(item.starts_at, ItineraryEntry(item=read))]
-        return [
-            (item.starts_at, ItineraryEntry(item=read, phase="departure")),
-            (item.ends_at, ItineraryEntry(item=read, phase="arrival")),
-        ]
-
+    Transit is never redacted (see item_visibility), so its legs are always
+    there to show."""
     legs = item.transit_segments
     first, last = legs[0], legs[-1]
     distinct = len(legs) > 1 or (first.ends_at is not None and first.ends_at != first.starts_at)
