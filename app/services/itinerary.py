@@ -2,6 +2,7 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
+from app.api_versions import PER_LEG_DEPARTURES
 from app.models import Place, Trip, TripItem, TripItemKind, TripItemTransitSegment
 from app.schemas import (
     Itinerary,
@@ -43,16 +44,36 @@ def _layover_timezone(
     return tz if tz is not None and tz == departing.start_timezone else None
 
 
+def _original_transit_entries(
+    entries: list[tuple[datetime, ItineraryEntry]],
+) -> list[tuple[datetime, ItineraryEntry]]:
+    """Cut a transit's entries down to what apps pinned before
+    PER_LEG_DEPARTURES understand: one departure per item (the first leg's), and
+    no `segment_id`. Those apps assume a single departure card per booking."""
+    seen_departure = False
+    kept = []
+    for moment, entry in entries:
+        if entry.phase == "departure":
+            if seen_departure:
+                continue
+            seen_departure = True
+        kept.append((moment, entry.model_copy(update={"segment_id": None})))
+    return kept
+
+
 def _transit_entries(
     read: TripItemRead, item: TripItem
 ) -> list[tuple[datetime, ItineraryEntry]]:
-    """A transit booking's timeline entries: its departure, a layover for each
-    stop between legs, and its arrival. A plain hop with no real arrival (a
+    """A transit booking's timeline entries: a departure for each leg, a layover
+    for each stop between legs, and its arrival. Each names its leg by
+    `segment_id`: the leg leaving, the leg landing at the stop, the last leg.
+    Every entry is filed under its own wall time, which is local to its end of
+    the leg, so a leg leaving after midnight lands on the next day. A plain hop with no real arrival (a
     single leg that lands at its departure time, or never) stays one unphased
     entry, the way any other single-ended item does.
 
-    A redacted booking shows only its own departure and arrival: its legs, and
-    so its layovers, are among the details hidden."""
+    A redacted booking shows only its own departure and arrival, with no
+    `segment_id`: its legs, and so its layovers, are among the details hidden."""
     if read.redacted:
         if item.ends_at is None or item.ends_at == item.starts_at:
             return [(item.starts_at, ItineraryEntry(item=read))]
@@ -65,30 +86,41 @@ def _transit_entries(
     first, last = legs[0], legs[-1]
     distinct = len(legs) > 1 or (first.ends_at is not None and first.ends_at != first.starts_at)
     if not distinct:
-        return [(first.starts_at, ItineraryEntry(item=read))]
+        return [(first.starts_at, ItineraryEntry(item=read, segment_id=first.id))]
 
-    entries = [(first.starts_at, ItineraryEntry(item=read, phase="departure"))]
+    entries = [
+        (first.starts_at, ItineraryEntry(item=read, phase="departure", segment_id=first.id))
+    ]
     for arriving, departing in zip(legs, legs[1:]):
-        if arriving.ends_at is None:  # unknown landing: no layover to show
-            continue
+        # Unknown landing: no layover to show, but the next leg still leaves.
+        if arriving.ends_at is not None:
+            entries.append(
+                (
+                    arriving.ends_at,
+                    ItineraryEntry(
+                        item=read,
+                        phase="layover",
+                        segment_id=arriving.id,
+                        layover_place=(
+                            PlaceRead.model_validate(arriving.end_place)
+                            if arriving.end_place is not None
+                            else None
+                        ),
+                        layover_minutes=_layover_minutes(arriving, departing),
+                        layover_timezone=_layover_timezone(arriving, departing),
+                    ),
+                )
+            )
         entries.append(
             (
-                arriving.ends_at,
-                ItineraryEntry(
-                    item=read,
-                    phase="layover",
-                    layover_place=(
-                        PlaceRead.model_validate(arriving.end_place)
-                        if arriving.end_place is not None
-                        else None
-                    ),
-                    layover_minutes=_layover_minutes(arriving, departing),
-                    layover_timezone=_layover_timezone(arriving, departing),
-                ),
+                departing.starts_at,
+                ItineraryEntry(item=read, phase="departure", segment_id=departing.id),
             )
         )
     if last.ends_at is not None:
-        entries.append((last.ends_at, ItineraryEntry(item=read, phase="arrival")))
+        entries.append(
+            (last.ends_at, ItineraryEntry(item=read, phase="arrival", segment_id=last.id))
+        )
     return entries
 
 
@@ -122,6 +154,8 @@ def build_itinerary(
     items: list[TripItem],
     member_ids: dict[uuid.UUID, uuid.UUID],
     links: Links,
+    *,
+    api_version: date,
 ) -> Itinerary:
     """Group the items of `trips` (the caller's trips in `trip`'s group, by
     date; just `trip` when it stands alone) into calendar days by their wall
@@ -132,11 +166,14 @@ def build_itinerary(
 
     Most items appear once, on the day their start names. An item with distinct
     ends is split instead, each piece placed and sorted by the wall time of its
-    own end. Transit becomes a `departure`, a `layover` at each stop between its
-    legs, and an `arrival`; lodging becomes a `check_in` and a `check_out`. So a
+    own end. Transit becomes a `departure` per leg, a `layover` at each stop
+    between its legs, and an `arrival`; lodging becomes a `check_in` and a `check_out`. So a
     flight sorts by when it leaves on one day and when it lands on the next, a
     layover by when you touch down to wait, and a hotel by check-in and the last
-    morning's check-out. Lodging also still shows up in each day's `lodging` list
+    morning's check-out. For an app pinned before PER_LEG_DEPARTURES, transit
+    gets only its first leg's `departure` and no `segment_id` (see
+    _original_transit_entries). Lodging also still shows up in each day's
+    `lodging` list
     from check-in through check-out. Zones are ignored throughout: a day reads
     like a diary page, ordered by the clock, whichever zone each entry is in.
     """
@@ -153,7 +190,10 @@ def build_itinerary(
             detailed.append(item)
 
         if item.kind is TripItemKind.TRANSIT:
-            for moment, entry in _transit_entries(read, item):
+            entries = _transit_entries(read, item)
+            if api_version < PER_LEG_DEPARTURES:
+                entries = _original_transit_entries(entries)
+            for moment, entry in entries:
                 items_by_day[moment.date()].append((moment, entry))
         elif item.kind is TripItemKind.LODGING and item.ends_at is not None and (
             item.ends_at != item.starts_at

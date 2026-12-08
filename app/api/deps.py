@@ -1,12 +1,13 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import api_versions
 from app.db import get_session
 from app.models import AccessToken, ServiceToken, Trip, TripMember, TripRole, User
 from app.security import hash_token
@@ -56,6 +57,29 @@ def get_now() -> datetime:
 
 
 Now = Annotated[datetime, Depends(get_now)]
+
+
+def get_api_version(
+    version: Annotated[
+        str | None,
+        Header(alias="X-Wravel-API-Version", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    ] = None,
+) -> date:
+    """The dated response contract the app was built against, from
+    `X-Wravel-API-Version` (see app.api_versions). Apps released before the
+    header existed don't send it, and get the original contract."""
+    if version is None:
+        return api_versions.ORIGINAL
+    try:
+        return date.fromisoformat(version)
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "X-Wravel-API-Version must be a date, YYYY-MM-DD",
+        ) from None
+
+
+ApiVersion = Annotated[date, Depends(get_api_version)]
 
 
 def get_admin_principal(

@@ -160,14 +160,16 @@ def test_closed_items_show_only_what_and_when_to_non_participants(client, weddin
     assert client.get(f"{url}/items/{flight['id']}", headers=amy).json() == seen
 
     # The itinerary hides the same things: no layover stop, no places to refresh.
-    itinerary = client.get(f"{url}/itinerary", headers=amy).json()
+    v2 = {"X-Wravel-API-Version": "2026-12-07"}
+    itinerary = client.get(f"{url}/itinerary", headers={**amy, **v2}).json()
     entries = [e for day in itinerary["days"] for e in day["items"]]
     assert [e["phase"] for e in entries] == ["departure", "arrival"]
     assert all(e["item"]["redacted"] for e in entries)
+    assert all(e["segment_id"] is None for e in entries)  # no legs to name
     assert itinerary["stale_place_ids"] == []
-    theirs = client.get(f"{url}/itinerary", headers=sean).json()
+    theirs = client.get(f"{url}/itinerary", headers={**sean, **v2}).json()
     phases = [e["phase"] for day in theirs["days"] for e in day["items"]]
-    assert phases == ["departure", "layover", "arrival"]
+    assert phases == ["departure", "layover", "departure", "arrival"]
     assert set(theirs["stale_place_ids"]) == {tokyo["id"], seoul["id"]}
 
     # Adding someone as a participant opens it up to them.

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import (
+    ApiVersion,
     CurrentUser,
     Now,
     OrganizerTrip,
@@ -421,9 +422,12 @@ def delete_trip(trip: OwnedTrip, session: SessionDep, now: Now) -> None:
 
 
 @router.get("/{trip_id}/itinerary", response_model=Itinerary)
-def read_itinerary(trip: ViewableTrip, user: CurrentUser, session: SessionDep) -> Itinerary:
+def read_itinerary(
+    trip: ViewableTrip, user: CurrentUser, session: SessionDep, api_version: ApiVersion
+) -> Itinerary:
     """Everyone's plans in one view, each item as the caller gets to see it:
     private items only if they're on them, closed ones cut down unless they are.
+    The shape of transit entries depends on the API version (see build_itinerary).
 
     Merged across the trip's group: every trip in it the caller is on, so any
     of them gives the same days. Each day and item says which trip it's on."""
@@ -436,6 +440,7 @@ def read_itinerary(trip: ViewableTrip, user: CurrentUser, session: SessionDep) -
         list(items),
         {member.trip_id: member.id for member in members},
         group_links(session, [trip.group_id]),
+        api_version=api_version,
     )
 
 
