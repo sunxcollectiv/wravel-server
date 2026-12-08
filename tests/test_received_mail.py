@@ -70,9 +70,12 @@ def test_retrieve_recent_respects_limit(client, make_user, admin, resend):
     assert len(body) == 3
 
 
-def test_retrieve_one_stores_the_raw_body(client, make_user, admin, resend, session):
+def test_retrieve_one_stores_the_body_and_nothing_else(client, make_user, admin, resend, session):
     sun = make_user("sun")
-    resend.received = [_email("re_1", "a@x.example")]
+    resend.received = [_email(
+        "re_1", "a@x.example",
+        headers={"received": "from mx.example"}, attachments=[{"filename": "ticket.pdf"}],
+    )]
 
     body = client.post("/admin/received/mail/re_1", headers=admin).json()
     assert body["resend_email_id"] == "re_1"
@@ -81,7 +84,13 @@ def test_retrieve_one_stores_the_raw_body(client, make_user, admin, resend, sess
     assert body["raw"]["html"] == "<p>Confirmation <b>ABC123</b></p>"
 
     row = _receipt(session, "re_1")
-    assert row.raw["id"] == "re_1"
+    # Not forwarded, so the bodies are whole; none of Resend's other fields kept.
+    assert row.raw == {
+        "text": "Confirmation ABC123. NRT 2026-04-09.",
+        "html": "<p>Confirmation <b>ABC123</b></p>",
+        "senders": [],
+        "to": None,
+    }
     assert resend.fetched == ["re_1"]  # fetched the single email by id
 
 

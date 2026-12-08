@@ -34,16 +34,18 @@ EXTRACTION_MODEL = "claude-haiku-5-5"
 
 # The email-specific framing; the shared schema/rules block follows it.
 _INTRO = """\
-You extract structured travel-booking data from a single forwarded email.
+You extract structured travel-booking data from a single email.
 
-The email was forwarded by a traveler to a trip inbox, so the real confirmation \
-usually sits below forwarding headers and quoted text — read past them. Extract \
+A traveler forwarded it to a trip inbox. The forwarding has mostly been \
+removed already, so what follows is usually the confirmation itself. Any \
+forwarding or reply headers and quoted text that are left belong to how it \
+reached us, not to the booking — but when a later reply in the thread changes \
+the booking (new dates, a new room, a cancellation), go by the latest. Extract \
 only what the email actually states; never invent details.
 
 Whoever forwarded it is not necessarily who the booking is for: they may have \
 been sent it by someone else, or be forwarding it on another traveler's behalf. \
-Take the travelers from the confirmation itself, and report the chain of \
-senders separately (see "travelers" and "sender_emails" below)."""
+Take the travelers from the confirmation itself (see "travelers" below)."""
 _SYSTEM_PROMPT = f"{_INTRO}\n\n{EXTRACTION_SCHEMA_PROMPT}"
 
 
@@ -77,13 +79,18 @@ class MailExtractor:
         headers = {"anthropic-workspace-id": self._workspace_id} if self._workspace_id else None
         return anthropic.Anthropic(api_key=self._api_key, default_headers=headers)
 
-    def extract(self, *, subject: str | None, text_body: str | None) -> Extraction:
+    def extract(
+        self, *, subject: str | None, text_body: str | None, to: str | None = None
+    ) -> Extraction:
+        """`to` is who the original message was sent to, when the forwarding
+        that's been stripped from `text_body` said so."""
         if self._client is None and not self._api_key:
             raise MailExtractionNotConfigured("ANTHROPIC_API_KEY is not set")
         client = self._client or self._build_client()
+        to_line = f"To: {to}\n" if to else ""
         content = (
             f"{reference_date_line()}\n\n"
-            f"Subject: {subject or '(no subject)'}\n\n{text_body or '(no body)'}"
+            f"Subject: {subject or '(no subject)'}\n{to_line}\n{text_body or '(no body)'}"
         )
         try:
             response = client.messages.create(

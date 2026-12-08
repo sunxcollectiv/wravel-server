@@ -18,9 +18,11 @@ from app.services.item_visibility import present_item
 from app.services.trip_groups import Links, day_owner
 
 
-def _sort_key(entry: tuple[datetime, ItineraryEntry]) -> tuple[datetime, str]:
+def _sort_key(entry: tuple[datetime, ItineraryEntry]) -> tuple[datetime, bool, str]:
+    """By wall time; at the same time a check-out comes first (you leave the
+    hotel before whatever's next), then by item id so the order is stable."""
     moment, entry_read = entry
-    return moment, str(entry_read.item.id)
+    return moment, entry_read.phase != "check_out", str(entry_read.item.id)
 
 
 def _layover_minutes(arriving: TripItemTransitSegment, departing: TripItemTransitSegment) -> int:

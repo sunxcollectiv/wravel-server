@@ -218,7 +218,8 @@ def process_new_mail(
 def retrieve_one(
     email_id: str, session: SessionDep, resend: ResendDep
 ) -> EmailReceipt:
-    """Retrieve one received email by id and store it, body and all (in `raw`).
+    """Retrieve one received email by id and store it, with the original
+    message inside it (forwarding stripped) in `raw`.
     Asked for by id, it is stored whatever address it was sent to."""
     email = _resend(lambda: resend.get_received_email(email_id))
     receipt = store_received_email(session, email)

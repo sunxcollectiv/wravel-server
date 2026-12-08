@@ -92,6 +92,26 @@ def test_an_imported_email_serves_its_html(client, trip, admin, resend, mail_ext
     assert client.get(f"{trip['url']}/{item['id']}/source", headers=trip["sun"]).status_code == 404
 
 
+def test_a_forwarded_email_serves_only_the_original(
+    client, trip, admin, resend, mail_extractor
+):
+    original = "<p>Your stay at Hotel Tokyo is confirmed.</p>" * 6
+    html = (
+        '<div dir="ltr">See below<div class="gmail_signature">Sun</div><br>'
+        '<div class="gmail_quote"><div dir="ltr" class="gmail_attr">'
+        "---------- Forwarded message ---------<br>"
+        "From: Hotel Tokyo &lt;stay@hotel.example&gt;<br>Date: Thu, Mar 1, 2026<br>"
+        "Subject: Your stay<br>To: &lt;sun@example.com&gt;<br></div><br><br>"
+        f"{original}</div></div>"
+    )
+    _email_stay(client, admin, resend, mail_extractor, html=html, text=None)
+    [item] = client.get(trip["url"], headers=trip["sun"]).json()
+    served = client.get(f"{trip['url']}/{item['id']}/source", headers=trip["sun"]).text
+    assert original in served
+    assert "See below" not in served and "Forwarded message" not in served
+    assert "stay@hotel.example" not in served
+
+
 def test_a_text_only_email_serves_text(client, trip, admin, resend, mail_extractor):
     _email_stay(client, admin, resend, mail_extractor, html=None, text="Your stay, in plain text")
     [item] = client.get(trip["url"], headers=trip["sun"]).json()

@@ -133,9 +133,10 @@ class Extraction(BaseModel):
     confidence: float
     summary: str
     items: list[ExtractedItem] = []
-    # Email only: the address of everyone who sent or forwarded the message, as
-    # its quoted headers show, original sender first. The fallback for finding
-    # whose booking it is when the booking names nobody on the trip.
+    # No longer asked for: the forwarding chain's senders are read out of the
+    # email's headers before extraction (app.services.forwarded_mail) and kept
+    # on the receipt. Kept so extractions stored before that still parse, and
+    # still serve as the chain for those older emails.
     sender_emails: list[str] = []
 
     @field_validator("sender_emails", mode="before")
@@ -160,7 +161,6 @@ exactly this shape:
   "category": one of "flight" | "lodging" | "train" | "car_rental" | "restaurant" | "event" | "other" | "not_a_booking",
   "confidence": a number 0.0-1.0,
   "summary": "one short line describing the booking",
-  "sender_emails": [email address strings] (emails only; [] for anything else),
   "items": [
     {
       "kind": "lodging" | "activity" | "transit",
@@ -241,22 +241,17 @@ the part before the slash ("CHEN/SUN" has surname "Chen") or before the comma \
 null. Never infer it from word order or from what looks like a family name: \
 in "Sun Wei Chen" with no such mark, surname is null. email = that person's \
 own address when the booking shows it: next to them (the passenger's or guest's contact email), or \
-as the address the provider's ORIGINAL confirmation was sent to ("To: ...", in \
-an email's quoted headers or visible in a screenshot of it) when that \
+as the address the provider's ORIGINAL confirmation was sent to (an email's \
+"To: ..." line above its body or in its quoted headers, or visible in a \
+screenshot of it) when that \
 confirmation is plainly theirs: it greets them by name, or they are the only \
-traveler. The To of a later forward is never theirs for that reason. Else \
+traveler. The To of a forward is never theirs for that reason. Else \
 null. Take the people ONLY from the booking's own content. Whoever sent, \
 forwarded or received the message is not a traveler for that reason alone, and \
 neither is anyone who merely appears around the booking: a chat contact or \
 message author, the name on a device's status bar or notification, an account \
 or profile shown in an app's chrome, a travel agent, host, driver or support \
 contact, or a signature. [] when the booking names nobody.
-- sender_emails: for an email, the From address of every message in the chain, \
-read from the quoted forwarding/reply headers in the body ("From: ...", in \
-whatever language), ordered from the ORIGINAL message to the most recent \
-forward. Include each hop's sender (the airline or hotel too); leave out To/Cc \
-recipients and addresses that only appear in the content or a signature. [] \
-when there are no such headers, and always [] for an image.
 - transit_mode: set each leg's mode, and the item's overall mode (the shared \
 value when every leg is the same). Most bookings are one mode (a flight's legs \
 are all flights); only a genuinely mixed booking (e.g. ferry + connecting bus) \

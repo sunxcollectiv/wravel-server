@@ -27,8 +27,11 @@ owner stays the item's creator either way.
 Lodging: a stay whose confirmation gives only the check-in/check-out *dates*
 gets the conventional times — check-in 15:00, check-out 11:00 — rather than
 midnight; one with no check-out (or a same-day one) is assumed to be one
-night; its details (property type, phone, cancellation deadline) are
-cleaned up onto the item's lodging row, and what it says about rooms becomes
+night. When its people land on the check-in day, it checks in 90 minutes
+after the last of them does instead, so a fresh import never puts the hotel
+before the flight that gets them there (see `_check_in_after_arrival`). Its
+details (property type, phone, cancellation deadline) are cleaned up onto the
+item's lodging row, and what it says about rooms becomes
 the item's rooms (see `_rooms`). It's all the user's to edit afterwards.
 """
 from __future__ import annotations
@@ -38,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.trip_items import build_trip_item
@@ -47,8 +50,11 @@ from app.models import (
     EmailReceiptStatus,
     ImageReceipt,
     LodgingType,
+    TransitMode,
     Trip,
     TripItem,
+    TripItemKind,
+    TripItemParticipant,
     TripItemSource,
     TripMember,
     User,
@@ -78,6 +84,8 @@ class ImportOutcome:
 # What a stay's ends default to when the booking states only the dates.
 CHECK_IN_TIME = time(15, 0)
 CHECK_OUT_TIME = time(11, 0)
+# How long after landing an imported stay checks in, when its people land that day.
+CHECK_IN_AFTER_ARRIVAL = timedelta(minutes=90)
 
 
 def _as_datetime(local: Any, *, date_only_at: time = time(0)) -> datetime | None:
@@ -131,12 +139,16 @@ def _roster(session: Session, trip: Trip) -> list[TripMember]:
 
 def _sender_chain(receipt: Receipt, extraction: dict[str, Any]) -> list[Any]:
     """An email's senders, original message first: the ones read out of its
-    quoted headers, then whoever actually sent it to us. An image has no chain —
-    a sender visible in a screenshot is part of the picture, not of how the
-    booking reached us."""
+    forwarding headers when it was stored (`raw["senders"]`), then whoever
+    actually sent it to us. Rows stored before that have Haiku's reading of the
+    same headers in the extraction instead. An image has no chain — a sender
+    visible in a screenshot is part of the picture, not of how the booking
+    reached us."""
     if not isinstance(receipt, EmailReceipt):
         return []
-    return [*(extraction.get("sender_emails") or []), receipt.from_address]
+    raw = receipt.raw or {}
+    chain = raw["senders"] if "senders" in raw else extraction.get("sender_emails")
+    return [*(chain or []), receipt.from_address]
 
 
 def _passengers(
@@ -346,6 +358,43 @@ def _item_payload(
     return TripItemCreate(**values)
 
 
+def _check_in_after_arrival(
+    session: Session, trip: Trip, payload: TripItemCreate
+) -> TripItemCreate:
+    """An imported stay whose people land on its check-in day, with its
+    check-in moved to CHECK_IN_AFTER_ARRIVAL after the latest of those
+    arrivals (the trip's transit items sharing a participant with the stay;
+    not car rentals, whose end is a drop-off, not a landing), in place of the
+    booked or conventional time. Kept on the check-in day: a
+    landing late enough to push it past midnight checks in at 23:59.
+
+    Worked out once, as the stay is imported, and stored like any other time:
+    it doesn't follow the flight if the flight later changes, and a flight
+    imported after the stay doesn't move it."""
+    if payload.kind is not TripItemKind.LODGING or payload.starts_at is None:
+        return payload
+    people = {participant.member_id for participant in payload.participants or []}
+    if not people:
+        return payload
+    day = datetime.combine(payload.starts_at.date(), time(0))
+    last_arrival = session.scalar(
+        select(func.max(TripItem.ends_at))
+        .join(TripItem.participants)
+        .where(
+            TripItem.trip_id == trip.id,
+            TripItem.kind == TripItemKind.TRANSIT,
+            TripItem.transit_mode.is_distinct_from(TransitMode.CAR_RENTAL),
+            TripItemParticipant.member_id.in_(people),
+            TripItem.ends_at >= day,
+            TripItem.ends_at < day + timedelta(days=1),
+        )
+    )
+    if last_arrival is None:
+        return payload
+    check_in = min(last_arrival + CHECK_IN_AFTER_ARRIVAL, day.replace(hour=23, minute=59))
+    return payload.model_copy(update={"starts_at": check_in})
+
+
 def _link_source(item: TripItem, receipt: Receipt) -> None:
     """Mark an imported item with where it came from, linking the receipt so
     its participants can pull up the original."""
@@ -374,7 +423,9 @@ def import_receipt(session: Session, receipt: Receipt) -> ImportOutcome:
     chain = _sender_chain(receipt, extraction)
     owner = [member for member in roster if member.user_id == receipt.user_id]
     count = 0
-    for item in extraction.get("items") or []:
+    # Stays last, so one booked with its flight (a package) can check in after it.
+    items = sorted(extraction.get("items") or [], key=lambda item: item.get("kind") == "lodging")
+    for item in items:
         payload = _item_payload(
             session,
             item,
@@ -382,6 +433,7 @@ def import_receipt(session: Session, receipt: Receipt) -> ImportOutcome:
             cache=cache,
             participants=_passengers(roster, item, chain) or owner,
         )
+        payload = _check_in_after_arrival(session, trip, payload)
         _link_source(build_trip_item(session, trip, user, payload), receipt)
         count += 1
 

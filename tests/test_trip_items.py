@@ -500,6 +500,34 @@ def test_itinerary_days_are_ordered_by_wall_time_regardless_of_zone(client, make
     ]
 
 
+def test_a_check_out_comes_first_among_entries_at_the_same_time(client, make_user, make_trip):
+    """You leave the hotel before whatever else is at that time."""
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    url = f"/trips/{trip['id']}"
+
+    def add(**payload):
+        assert client.post(f"{url}/items", json=payload, headers=sun).status_code == 201
+
+    # Made before the stay, and several of them, so item ids can't be what
+    # puts the check-out first.
+    for title in ("Taxi to the station", "Luggage forwarding", "Coffee"):
+        add(kind="activity", title=title, starts_at="2026-04-12T11:00:00")
+    add(
+        kind="transit", title="Train to Kyoto", starts_at="2026-04-12T11:00:00",
+        start_timezone="Asia/Tokyo", ends_at="2026-04-12T13:15:00", end_timezone="Asia/Tokyo",
+    )
+    add(
+        kind="lodging", title="Hotel Tokyo", starts_at="2026-04-10T15:00:00",
+        start_timezone="Asia/Tokyo", ends_at="2026-04-12T11:00:00", end_timezone="Asia/Tokyo",
+    )
+
+    days = {d["date"]: d for d in client.get(f"{url}/itinerary", headers=sun).json()["days"]}
+    entries = [(e["item"]["title"], e["phase"]) for e in days["2026-04-12"]["items"]]
+    assert entries[0] == ("Hotel Tokyo", "check_out")
+    assert len(entries) == 6  # the rest follow, still all at 11:00 (and the 13:15 arrival)
+
+
 def test_itinerary_uses_place_timezones_and_keeps_out_of_range_items(
     client, make_user, admin, make_trip
 ):

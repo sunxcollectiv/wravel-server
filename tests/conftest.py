@@ -187,9 +187,11 @@ class FakeMailExtractor(MailExtractor):
         )
         self.error: Exception | None = None
         self.calls: list[tuple[str | None, str | None]] = []
+        self.to: list[str | None] = []
 
-    def extract(self, *, subject=None, text_body=None) -> Extraction:
+    def extract(self, *, subject=None, text_body=None, to=None) -> Extraction:
         self.calls.append((subject, text_body))
+        self.to.append(to)
         if self.error:
             raise self.error
         return self.result

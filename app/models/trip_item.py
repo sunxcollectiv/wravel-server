@@ -245,7 +245,7 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
         server_default=TripItemSource.MANUAL.value,
     )
     source_email_receipt_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("r_email_receipts.id", ondelete="SET NULL"), index=True
+        ForeignKey("r_email.id", ondelete="SET NULL"), index=True
     )
     source_image_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("r_images.id", ondelete="SET NULL"), index=True
