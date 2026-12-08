@@ -55,8 +55,8 @@ class EmailReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     (aliases come later).
 
     The ``from_address``/``subject``/``message_id``/``received_at`` snapshot comes
-    from the list response; ``raw`` holds the full body once the single-email
-    retrieve has fetched it.
+    from the list response; ``raw`` holds the original message, forwarding
+    stripped, once the single-email retrieve has fetched it.
     """
 
     # "r_" groups the received-mail tables (receipts, and later screenshots/
@@ -85,10 +85,15 @@ class EmailReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # as a dict: category, confidence, summary, items). Null until extracted; the
     # input to the later trip-item-creation step. Not the trip items themselves.
     extracted: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    # The full received email as Resend returned it from the retrieve endpoint
-    # (text/html body, headers, attachment metadata). Filled by the single-email
-    # retrieve; null for ones only seen in the list. The extract stage reads the
-    # body from here rather than re-calling Resend.
+    # The original message inside the received email, as
+    # app.services.forwarded_mail.strip_forwarding cuts it out:
+    # {"text", "html", "senders"} — its bodies with every forward/reply layer
+    # (the forwarders' notes, signatures and quoted headers) removed, and the
+    # From of each layer, original sender first. Nothing else of Resend's
+    # payload is kept. Filled by the single-email retrieve; null for ones only
+    # seen in the list. The extract stage and the item's source view read it.
+    # (Rows stored before the stripping hold Resend's whole payload; the same
+    # `text`/`html` keys work for both.)
     raw: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # One entry per failed processing attempt, e.g.
     # {"at": "<iso>", "step": "categorize", "reason": "..."}. The retry cap reads

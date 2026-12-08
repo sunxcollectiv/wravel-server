@@ -4,7 +4,9 @@ import uuid
 from datetime import timedelta
 from types import SimpleNamespace
 
-from app.models import Trip
+from sqlalchemy import select
+
+from app.models import EmailReceipt, Trip
 from app.services.mail_extraction import (
     ExtractedItem,
     ExtractedLodging,
@@ -72,12 +74,30 @@ def _age(session, trip):
     session.commit()
 
 
-def _forward(client, admin, resend, mail_extractor, sender, extraction, email_id="re_p1") -> dict:
-    """`sender` forwards a booking; run it through extract and import."""
+BOOKING = "Your flight LAX to Tokyo is confirmed. " * 8
+
+
+def _forwarded(*chain: str) -> str:
+    """A body forwarded along `chain` (original sender first), Gmail style:
+    each hop's note and header block above the one it wrapped."""
+    body = BOOKING
+    for sender in chain:
+        body = (
+            "FYI\n\n---------- Forwarded message ---------\n"
+            f"From: {sender}\nDate: Thu, Mar 1, 2026 at 9:00 AM\nSubject: Booking\n"
+            f"To: <someone@example.com>\n\n\n{body}"
+        )
+    return body
+
+
+def _forward(
+    client, admin, resend, mail_extractor, sender, extraction, email_id="re_p1", text=BOOKING
+) -> dict:
+    """`sender` forwards a booking (`text`); run it through extract and import."""
     resend.received = [{
         "id": email_id, "from": sender.email, "to": ["trips@wravel.app"], "subject": "Fwd: Booking",
         "message_id": f"<{email_id}@x.example>", "created_at": "2026-03-01T12:00:00.000Z",
-        "text": "booking details",
+        "text": text,
     }]
     mail_extractor.result = extraction
     assert client.post("/admin/received/mail", headers=admin).status_code == 200
@@ -161,9 +181,34 @@ def test_email_naming_nobody_falls_back_to_the_first_member_in_the_chain(
     sun, bob = make_user("sun"), make_user("bob")
     trip = make_trip(sun)
     add_member(trip["id"], sun, bob)
-    # The airline sent it to Sun, Sun sent it to Bob, Bob forwarded it to us.
-    chain = ["noreply@airline.example", "Sun <sun@example.com>"]
-    _forward(client, admin, resend, mail_extractor, bob, _flight(sender_emails=chain))
+    # The airline sent it to Sun, Sun sent it to Bob, Bob forwarded it to us:
+    # the chain comes from the forwarding headers, not from Claude.
+    text = _forwarded("noreply@airline.example", "Sun <sun@example.com>")
+    _forward(client, admin, resend, mail_extractor, bob, _flight(), text=text)
+    assert _for(client, trip, sun) == ["sun@example.com"]
+    # What Claude read was the airline's message alone.
+    assert mail_extractor.calls[-1][1] == BOOKING.strip("\n")
+
+
+def test_email_stored_before_stripping_uses_the_chain_claude_read(
+    client, make_user, admin, make_trip, add_member, resend, mail_extractor, session
+):
+    sun, bob = make_user("sun"), make_user("bob")
+    trip = make_trip(sun)
+    add_member(trip["id"], sun, bob)
+    resend.received = [{
+        "id": "re_old", "from": bob.email, "to": ["trips@wravel.app"], "subject": "Fwd: Booking",
+        "message_id": "<re_old@x.example>", "created_at": "2026-03-01T12:00:00.000Z",
+        "text": BOOKING,
+    }]
+    assert client.post("/admin/received/mail", headers=admin).status_code == 200
+    # Stored the old way: Resend's payload as it came, no `senders`.
+    receipt = session.scalar(select(EmailReceipt).where(EmailReceipt.resend_email_id == "re_old"))
+    receipt.raw = {"id": "re_old", "text": BOOKING, "headers": {}}
+    session.commit()
+    mail_extractor.result = _flight(sender_emails=["sun@example.com"])
+    assert client.post("/admin/received/mail/extract/re_old", headers=admin).json()["status"] == "extracted"
+    client.post("/admin/received/mail/import/re_old", headers=admin)
     assert _for(client, trip, sun) == ["sun@example.com"]
 
 
@@ -173,8 +218,8 @@ def test_email_naming_only_strangers_falls_back_to_the_chain(
     sun, bob = make_user("sun"), make_user("bob")
     trip = make_trip(sun)
     add_member(trip["id"], sun, bob)
-    extraction = _flight(ExtractedTraveler(name="Not Onthetrip"), sender_emails=["sun@example.com"])
-    _forward(client, admin, resend, mail_extractor, bob, extraction)
+    extraction = _flight(ExtractedTraveler(name="Not Onthetrip"))
+    _forward(client, admin, resend, mail_extractor, bob, extraction, text=_forwarded("sun@example.com"))
     assert _for(client, trip, sun) == ["sun@example.com"]
 
 

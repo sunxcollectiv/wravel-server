@@ -131,12 +131,16 @@ def _roster(session: Session, trip: Trip) -> list[TripMember]:
 
 def _sender_chain(receipt: Receipt, extraction: dict[str, Any]) -> list[Any]:
     """An email's senders, original message first: the ones read out of its
-    quoted headers, then whoever actually sent it to us. An image has no chain —
-    a sender visible in a screenshot is part of the picture, not of how the
-    booking reached us."""
+    forwarding headers when it was stored (`raw["senders"]`), then whoever
+    actually sent it to us. Rows stored before that have Haiku's reading of the
+    same headers in the extraction instead. An image has no chain — a sender
+    visible in a screenshot is part of the picture, not of how the booking
+    reached us."""
     if not isinstance(receipt, EmailReceipt):
         return []
-    return [*(extraction.get("sender_emails") or []), receipt.from_address]
+    raw = receipt.raw or {}
+    chain = raw["senders"] if "senders" in raw else extraction.get("sender_emails")
+    return [*(chain or []), receipt.from_address]
 
 
 def _passengers(

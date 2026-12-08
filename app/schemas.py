@@ -1110,8 +1110,9 @@ class Itinerary(BaseModel):
 
 
 class ReceivedMailRead(ReadModel):
-    """A stored received-email receipt. `raw` holds the full Resend body once
-    fetched by id (null for list-only rows); `user_id`/`extracted`/`extracted_at`
+    """A stored received-email receipt. `raw` holds the original message
+    (`text`, `html`, and the forwarding chain's `senders`) once fetched by id
+    (null for list-only rows); `user_id`/`extracted`/`extracted_at`
     are filled by the extract stage (null until then)."""
 
     id: uuid.UUID

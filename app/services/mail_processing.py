@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import EmailReceipt, EmailReceiptStatus, User
+from app.services.forwarded_mail import strip_forwarding
 from app.services.mail_extraction import (
     MailExtractionError,
     MailExtractionNotConfigured,
@@ -131,7 +132,8 @@ def extract_receipt(
       1. Sender check — must be from a registered user's own address, else
          `ignored` (we stop; no body fetch, no Claude call).
       2. Classify + extract — use the stored `raw` body, or fetch it from Resend
-         and backfill `raw`, then run one Claude pass. A confident booking →
+         and backfill `raw` (the original message, forwarding stripped), then
+         run one Claude pass. A confident booking →
          `extracted` (+ `extracted`, `extracted_at`); a non-booking or
          low-confidence result → `rejected` (still stored); a transient
          Resend/Claude error → logged to `failures` and `pending`, or `rejected`
@@ -150,8 +152,10 @@ def extract_receipt(
 
     try:
         if receipt.raw is None:
-            receipt.raw = resend.get_received_email(receipt.resend_email_id)
-        extraction = extractor.extract(subject=receipt.subject, text_body=_body_text(receipt.raw))
+            receipt.raw = strip_forwarding(resend.get_received_email(receipt.resend_email_id))
+        extraction = extractor.extract(
+            subject=receipt.subject, text_body=_body_text(receipt.raw), to=receipt.raw.get("to")
+        )
     except (ResendNotConfigured, MailExtractionNotConfigured):
         raise
     except (ResendError, MailExtractionError) as exc:

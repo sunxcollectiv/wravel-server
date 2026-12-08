@@ -4,7 +4,8 @@ the extract stage advances them.
 
 Both entry points (single-by-id and recent-list) go through `_upsert_received`,
 keyed on the unique `resend_email_id` so re-retrieving is idempotent. The
-single-email retrieve has the full body and persists it in `raw`; the list has
+single-email retrieve has the full body and persists, in `raw`, the original
+message inside it (forwarding stripped, see `forwarded_mail`); the list has
 metadata only.
 """
 import uuid
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import EmailReceipt, EmailReceiptStatus
+from app.services.forwarded_mail import strip_forwarding
 from app.services.mail_processing import InboundEmail
 
 
@@ -81,12 +83,13 @@ def _upsert_received(
 
 
 def store_received_email(session: Session, email: dict[str, Any]) -> EmailReceipt | None:
-    """Store one fully-retrieved email (Resend's retrieve response, body and
-    all). None if the payload has no id."""
+    """Store one fully-retrieved email (Resend's retrieve response): its
+    metadata, and as `raw` only the original message inside it, with the
+    forwarding around it removed. None if the payload has no id."""
     inbound = InboundEmail.from_list_item(email)
     if inbound is None:
         return None
-    return _upsert_received(session, inbound, raw=email)
+    return _upsert_received(session, inbound, raw=strip_forwarding(email))
 
 
 def store_received_list(session: Session, emails: list[Any]) -> list[EmailReceipt]:
