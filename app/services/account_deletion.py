@@ -16,7 +16,9 @@ Then, in one transaction (the caller commits):
   and room spots stay. The headcount doesn't change, so nothing is refunded.
   Private items only they could see (no other participant with an account)
   can't be seen by anyone now, so those go; anything else they added stays,
-  its creator shown as nobody. The organizers are told. Registering again
+  its creator shown as nobody. They stop owning items: one left with no
+  owner passes to a participant with an account, else to the organizers
+  (see app.services.item_ownership). The organizers are told. Registering again
   with that email links them back up, as for any guest.
 - Trips they own with nobody else on them, or only guests without an
   account, are deleted, as DELETE /trips/{id} would. The preview names those
@@ -50,6 +52,7 @@ from app.models import (
     TripRole,
     User,
 )
+from app.services import item_ownership
 from app.services import credits
 from app.services.notifications import and_list
 from app.services.trip_notifications import notify_member_became_guest
@@ -203,5 +206,9 @@ def _become_guest(session: Session, trip: Trip, user: User) -> None:
             ),
         )
     )
+
+    # What they owned needs an owner who can still act on it.
+    kept = session.scalars(item_ownership.items_of(trip, [member.id]))
+    item_ownership.settle(session, trip, kept, unlinked=[member.id])
 
     notify_member_became_guest(session, trip, user)

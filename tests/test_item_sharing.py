@@ -484,3 +484,78 @@ def test_whoever_adds_an_item_owns_it_on_it_or_not(client, wedding, session):
 
     assert owners(own) == [ids["sean"]]
     assert owners(for_grandma) == [ids["sun"]]
+
+
+def test_an_outline_names_people_without_their_answers(client, wedding):
+    url, sean, amy, sun, add = (wedding[k] for k in ("url", "sean", "amy", "sun", "add"))
+    dinner = add(sean, participants=["sean", "amy"], title="Dinner", visibility="closed")
+    answered = client.put(
+        f"{url}/items/{dinner['id']}/rsvp", json={"status": "going"}, headers=amy
+    )
+    assert answered.status_code == 200, answered.text
+
+    # Its people see who said what; the rest of the trip only who's on it.
+    theirs = client.get(f"{url}/items/{dinner['id']}", headers=sean).json()
+    assert _rsvps(theirs) == {"sean@example.com": None, "amy@example.com": "going"}
+    days = client.get(f"{url}/itinerary", headers=sun).json()["days"]
+    [entry] = [e for day in days for e in day["items"]]
+    for read in (client.get(f"{url}/items/{dinner['id']}", headers=sun).json(), entry["item"]):
+        assert read["redacted"] is True
+        assert _rsvps(read) == {"sean@example.com": None, "amy@example.com": None}
+
+
+def test_participants_of_a_closed_item_decide_who_is_on_it(client, wedding):
+    """Anyone on a closed item changes who's going. Coming off it costs a
+    participant their place; the owner keeps theirs."""
+    url, sun, sean, amy, ids, add = (
+        wedding[k] for k in ("url", "sun", "sean", "amy", "ids", "add")
+    )
+    dinner = add(
+        sean, participants=["sean", "amy"], title="Dinner", visibility="closed", notes="Table 4"
+    )
+    item_url = f"{url}/items/{dinner['id']}"
+
+    def going(headers, *names):
+        return client.patch(
+            item_url,
+            json={"participants": [{"member_id": ids[name]} for name in names]},
+            headers=headers,
+        )
+
+    # Amy, who doesn't own it, brings Sun along: Sun now sees it all.
+    assert going(amy, "sean", "amy", "sun").status_code == 200
+    seen = client.get(item_url, headers=sun).json()
+    assert seen["redacted"] is False and seen["notes"] == "Table 4"
+    # Being the organizer and on it still doesn't make it hers to delete.
+    assert (seen["can_edit"], seen["can_delete"], seen["can_change_visibility"]) == (
+        True, False, False
+    )
+    assert client.delete(item_url, headers=sun).status_code == 403
+
+    # Amy takes herself off, and is back to the outline with no way in.
+    left = going(amy, "sean", "sun")
+    assert left.status_code == 200 and left.json()["redacted"] is True
+    assert left.json()["notes"] is None
+    assert going(amy, "sean", "sun", "amy").status_code == 403
+
+    # Sun takes Sean off his own item. He still owns it: he sees it in full,
+    # puts himself back, and deletes it.
+    assert going(sun, "sun").status_code == 200
+    his = client.get(item_url, headers=sean).json()
+    assert his["redacted"] is False and his["notes"] == "Table 4"
+    assert [o["email"] for o in his["owners"]] == ["sean@example.com"]
+    assert going(sean, "sun", "sean").status_code == 200
+    assert client.delete(item_url, headers=sean).status_code == 204
+
+
+def test_a_private_item_is_on_its_owners_itinerary_and_nobody_elses(client, wedding):
+    url, sun, sean, amy, add = (wedding[k] for k in ("url", "sun", "sean", "amy", "add"))
+    add(sean, participants=["amy"], title="Surprise party", visibility="private")
+
+    def on_itinerary(headers):
+        days = client.get(f"{url}/itinerary", headers=headers).json()["days"]
+        return [(e["item"]["title"], e["item"]["redacted"]) for day in days for e in day["items"]]
+
+    # Amy is on it; Sean isn't, but added it.
+    assert on_itinerary(amy) == on_itinerary(sean) == [("Surprise party", False)]
+    assert on_itinerary(sun) == []

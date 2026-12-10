@@ -44,6 +44,7 @@ from app.services.item_visibility import (
     can_change_visibility,
     can_delete,
     can_edit,
+    is_owner,
     is_theirs,
     present_item,
     visible_items,
@@ -82,6 +83,41 @@ def _check_stay(kind: TripItemKind, starts_at: datetime, ends_at: datetime | Non
 def _check_visibility(kind: TripItemKind, visibility: TripItemVisibility) -> None:
     if visibility is TripItemVisibility.OPEN and kind is not TripItemKind.ACTIVITY:
         raise _unprocessable("only an activity can be open; a stay or a transit is closed or private")
+
+
+def _new_owners(
+    session: Session,
+    trip: Trip,
+    item: TripItem,
+    member: TripMember,
+    owner_ids: list[uuid.UUID] | None,
+) -> list[uuid.UUID] | None:
+    """The owners an edit asks for, or None when it leaves them as they are.
+    403 unless the caller owns the item; 422 unless it keeps at least one
+    owner and each is on the trip with an account."""
+    if owner_ids is None:
+        return None
+    wanted = list(dict.fromkeys(owner_ids))
+    if set(wanted) == {row.member_id for row in item.owners}:
+        return None
+    if not is_owner(item, member.id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only the item's owners can change who owns it"
+        )
+    if not wanted:
+        raise _unprocessable("an item needs at least one owner")
+    able = set(
+        session.scalars(
+            select(TripMember.id).where(
+                TripMember.trip_id == trip.id,
+                TripMember.id.in_(wanted),
+                TripMember.user_id.is_not(None),
+            )
+        )
+    )
+    if able != set(wanted):
+        raise _unprocessable("owners must be members of the trip with an account")
+    return wanted
 
 
 def _opens_a_booking(
@@ -615,11 +651,13 @@ def update_item(
     rooms_sent = "rooms" in changes
     changes.pop("rooms", None)
     changes.pop("participants", None)
+    changes.pop("owner_ids", None)
     changes.pop("notify_members", None)
     for field in NOT_NULLABLE:
         if field in changes and changes[field] is None:
             raise _unprocessable(f"{field} cannot be null")
     check_places(session, changes)
+    new_owners = _new_owners(session, trip, item, member, payload.owner_ids)
 
     resulting_kind = changes.get("kind", item.kind)
     now_transit = resulting_kind is TripItemKind.TRANSIT
@@ -694,6 +732,12 @@ def update_item(
         item.lodging = None
     for field, value in changes.items():
         setattr(item, field, value)
+    if new_owners is not None:
+        item.owners = [row for row in item.owners if row.member_id in new_owners] + [
+            TripItemOwner(member_id=member_id)
+            for member_id in new_owners
+            if not is_owner(item, member_id)
+        ]
     known = (
         _trip_member_ids(session, trip)
         if payload.participants is not None or payload.rooms

@@ -912,6 +912,10 @@ class TripItemUpdate(BaseModel):
     # Replaces who the item is for when present: members left out are dropped,
     # listed ones keep their answer unless a new status is sent.
     participants: ParticipantsIn | None = None
+    # Replaces who owns the item when present: trip members with an account,
+    # at least one. Only an owner may change it (to share the item with a
+    # co-owner, hand it over, or step down leaving another).
+    owner_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
     # Tell the trip's other members what changed, as with TripItemCreate.
     # Nothing is sent if the edit changes nothing.
     notify_members: bool = False
@@ -1543,3 +1547,21 @@ class AnnouncementRead(ReadModel):
     created_by_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+
+
+class MemberRemovalRequest(BaseModel):
+    # The members who'd come off the trip: one for a removal or for leaving,
+    # several for a roster edit that drops them together.
+    member_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+
+
+class MemberRemovalPreview(BaseModel):
+    """What removing members would do to the trip's items."""
+
+    # Items that would be deleted, because nobody would be left on them, as
+    # the caller sees them today.
+    deleted_items: list[TripItemRead]
+    # Private items that would be deleted too, which the caller can't see.
+    private_deleted_count: int
+    # Items that would stay and pass to a new owner.
+    reassigned_count: int

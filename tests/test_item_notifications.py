@@ -233,3 +233,12 @@ def test_outsiders_hear_of_an_untitled_closed_item_by_its_kind(client, wedding, 
         "Sun added an activity on Apr 10",
         "Sun renamed an activity to “Massage”",
     }
+
+
+def test_the_trip_hears_when_who_is_on_a_closed_activity_changes(client, wedding):
+    """Who's going is part of a closed activity's outline, so everyone is told."""
+    item = wedding["add"](title="Spa", visibility="closed", participants=("sun", "sean"))
+    wedding["edit"](item, participants=("sun",), notes="Ask for Yuki", notify_members=True)
+    [for_amy] = _inbox(client, wedding["amy"])
+    assert for_amy["body"] == "Sun updated who's going to Spa"
+    assert for_amy["data"] == {"changes": ["participants"]}
