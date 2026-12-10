@@ -524,9 +524,8 @@ def test_stay_goes_to_the_guest_with_that_legal_name(
 ):
     sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _forward(client, admin, resend, mail_extractor, sun, _stay(ExtractedTraveler(name="Robert Marlowe")))
-    # A stay is closed: Sun, who isn't on it, sees only that it's there.
-    assert _for(client, trip, sun) == []
-    assert _for(client, trip, bob) == ["bob@example.com"]
+    # A stay is closed, but Sun forwarded it, so she owns it and sees it too.
+    assert _for(client, trip, sun) == _for(client, trip, bob) == ["bob@example.com"]
 
 
 def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
@@ -558,4 +557,4 @@ def test_a_marked_surname_from_the_booking_picks_between_reversed_names(
     add_member(trip["id"], sun, wong)
     traveler = ExtractedTraveler(name="Wong Lee", surname="LEE")  # LEE/WONG MR
     _upload(client, image_extractor, sun, _stay(traveler))
-    assert _for(client, trip, wong) == ["wong@example.com"]  # closed: only its guest sees who
+    assert _for(client, trip, sun) == ["wong@example.com"]

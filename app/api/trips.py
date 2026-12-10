@@ -438,7 +438,7 @@ def read_itinerary(
         trip,
         trips,
         list(items),
-        {member.trip_id: member.id for member in members},
+        {member.trip_id: member for member in members},
         group_links(session, [trip.group_id]),
         api_version=api_version,
     )

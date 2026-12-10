@@ -145,13 +145,29 @@ def test_closed_items_keep_their_details_from_non_participants(client, wedding):
     assert for_amy["data"] == {"changes": ["title"]}
 
 
-def test_closed_transit_is_told_in_full_to_everyone(client, wedding):
-    """Closed transit shows in full to the whole trip, so its changes do too."""
+def test_closed_transit_tells_the_rest_of_the_trip_only_who_and_when(client, wedding):
+    """The trip sees who's on a closed transit and when it runs, nothing more."""
     item = wedding["add"](
         kind="transit", title="Flight home", visibility="closed", participants=("sun", "sean")
     )
     wedding["edit"](item, notes="Seat 14C", notify_members=True)
-    assert _bodies(client, wedding["amy"]) == ["Sun updated the notes of Flight home"]
+    assert _bodies(client, wedding["sean"]) == ["Sun updated the notes of Flight home"]
+    assert _inbox(client, wedding["amy"]) == []
+
+    wedding["edit"](item, participants=("sun",), notes="Seat 2A", notify_members=True)
+    [for_amy] = _inbox(client, wedding["amy"])
+    assert for_amy["body"] == "Sun updated who's going to Flight home"
+    assert for_amy["data"] == {"changes": ["participants"]}
+
+
+def test_whoever_owns_a_closed_item_is_told_in_full(client, wedding):
+    """Sean added Sun's spa booking: he isn't on it, but it's his to look after."""
+    item = wedding["add"](
+        headers=wedding["sean"], title="Spa", visibility="closed", participants=("sun",)
+    )
+    wedding["edit"](item, notes="Ask for Yuki", notify_members=True)
+    assert _bodies(client, wedding["sean"]) == ["Sun updated the notes of Spa"]
+    assert _inbox(client, wedding["amy"]) == []
 
 
 def test_new_participants_hear_they_were_added(client, wedding):

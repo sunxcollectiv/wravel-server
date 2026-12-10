@@ -4,11 +4,12 @@ Whoever adds or edits an item opts in per change (`notify_members` on the item
 routes). Who hears about it follows what they can see of the item (see
 app.services.item_visibility):
 
-- private: its participants only;
+- private: its participants and owners only;
 - open: everyone on the trip;
-- closed: everyone, but people who aren't participants only see its title and
-  times, so they're only told when one of those changed, and the message
-  mentions nothing else.
+- closed: everyone, but people who aren't its participants or owners only see
+  its outline (title and times; for a stay also the property and who's
+  staying, for a transit who's travelling), so they're only told when
+  something in the outline changed, and the message mentions nothing else.
 
 Never the person who made the change. Someone the edit makes a participant is
 told "added you" instead. Members without an account have no inbox.
@@ -31,7 +32,11 @@ from app.models import (
     User,
 )
 from app.services.item_edits import legs_state, lodging_state, rooms_state
-from app.services.item_visibility import hides_details
+from app.services.item_visibility import (
+    hides_details,
+    outline_shows_place,
+    own_people,
+)
 from app.services.notifications import and_list, notify, trip_audience
 
 # How each change reads in a list, in the order they're listed.
@@ -44,8 +49,15 @@ _LABELS = {
     "details": "details",
 }
 
-# What a non-participant can see of a closed item.
-_SEEN_WHEN_CLOSED = ("title", "time")
+
+
+def _seen_in_outline(item: TripItem) -> tuple[str, ...]:
+    """Which changes someone who only gets the outline of `item` can see."""
+    seen = ["title", "time", "participants"]
+    if outline_shows_place(item):
+        seen.append("place")
+    return tuple(seen)
+
 
 # How an item reads when it has no title and no place to go by.
 _KIND_PHRASES = {
@@ -126,20 +138,22 @@ def day_and_time(moment: datetime) -> str:
 
 
 def _item_name(item: TripItem, *, redacted: bool = False, quoted: bool = False) -> str:
-    """`redacted` names the item as a non-participant of a closed item sees it:
-    without its place."""
-    place_name = item.place.name if item.place is not None and not redacted else None
+    """`redacted` names the item as someone who only gets its outline sees it:
+    without its place, unless the outline shows that."""
+    hidden = redacted and not outline_shows_place(item)
+    place_name = item.place.name if item.place is not None and not hidden else None
     return _name(item.title, place_name, item.kind, quoted=quoted)
 
 
 def _summary(
     actor: str, changes: list[str], before: ItemSnapshot, item: TripItem, *, redacted: bool = False
 ) -> str:
-    """`redacted` names the item as a non-participant of a closed item sees it."""
+    """`redacted` names the item as someone who only gets its outline sees it."""
     name = _item_name(item, redacted=redacted)
     if changes == ["title"]:
+        hidden = redacted and not outline_shows_place(item)
         old_name = _name(
-            before.title, None if redacted else before.place_name, before.kind, quoted=True
+            before.title, None if hidden else before.place_name, before.kind, quoted=True
         )
         new_name = _item_name(item, redacted=redacted, quoted=True)
         return f"{actor} renamed {old_name} to {new_name}"
@@ -182,14 +196,12 @@ def notify_item_created(session: Session, trip: Trip, item: TripItem, actor: Use
     adding it to the session, before committing. Returns how many people were
     notified. Name and day only, so it suits every visibility, though an
     untitled closed item is named by its kind to those who can't see its place
-    (see item_visibility.hides_details)."""
+    (see item_visibility)."""
     session.flush()  # the item's id, and its participant rows for the audience
     audience = set(trip_audience(session, trip, item))
     outsiders: set[uuid.UUID] = set()
     if hides_details(item):
-        outsiders = audience - _user_ids(
-            session, frozenset(p.member_id for p in item.participants)
-        )
+        outsiders = audience - _user_ids(session, own_people(item))
     sent = 0
     for user_ids, name in (
         (audience - outsiders, _item_name(item)),
@@ -237,9 +249,11 @@ def notify_item_updated(
 
     told_in_full = audience - added
     if hides_details(item):
-        told_in_full &= participants
-        outsiders = audience - participants
-        seen = [key for key in changes if key in _SEEN_WHEN_CLOSED]
+        its_people = _user_ids(session, own_people(item))
+        told_in_full &= its_people
+        outsiders = audience - its_people - added
+        outline = _seen_in_outline(item)
+        seen = [key for key in changes if key in outline]
         if outsiders and seen:
             sent += notify(
                 session,

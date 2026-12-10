@@ -405,7 +405,8 @@ def test_itinerary_groups_items_into_local_days(client, make_user, admin, make_t
         starts_at="2026-04-09T12:00:00",
         ends_at="2026-04-11T11:00:00",
     )
-    # Sean posts his own flight; it's open so the group sees when he lands.
+    # Sean posts his own flight; closed like any transit, but the group still
+    # sees who lands and when.
     add(
         headers=sean,
         kind="transit",
@@ -436,7 +437,7 @@ def test_itinerary_groups_items_into_local_days(client, make_user, admin, make_t
     # so they stay unphased; the hotel splits, so day 1 carries its check-in.
     assert [entry["phase"] for entry in days[0]["items"]] == [None, "check_in", None, None]
     arrival = days[0]["items"][2]["item"]
-    assert arrival["created_by"]["email"] == "sean@example.com"
+    assert arrival["redacted"] is True and arrival["created_by"] is None
     assert arrival["visibility"] == "closed"
     assert [(p["member"]["email"], p["status"]) for p in arrival["participants"]] == [
         ("sean@example.com", None)

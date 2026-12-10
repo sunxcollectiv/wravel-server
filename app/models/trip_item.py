@@ -21,6 +21,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+from app.models.area import Area
 from app.models.base import LocalDateTime, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
 from app.models.place import Place
 from app.models.trip import Trip, TripMember
@@ -324,6 +325,27 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
     )
 
     @property
+    def owner_members(self) -> list[TripMember]:
+        """The trip members who own the item."""
+        return [row.member for row in self.owners]
+
+    @property
+    def area(self) -> Area | None:
+        """A transit's area of departure (its start place's), for telling the
+        trip where someone leaves from without naming the station. Null for
+        other kinds."""
+        if self.kind is not TripItemKind.TRANSIT or self.place is None:
+            return None
+        return self.place.area
+
+    @property
+    def end_area(self) -> Area | None:
+        """A transit's area of arrival (its end place's). Null for other kinds."""
+        if self.kind is not TripItemKind.TRANSIT or self.end_place is None:
+            return None
+        return self.end_place.area
+
+    @property
     def has_source(self) -> bool:
         """Whether the original it was imported from can still be fetched."""
         return self.source_email_receipt_id is not None or self.source_image_id is not None
@@ -338,8 +360,8 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
 
     @property
     def redacted_title(self) -> str:
-        """What to call the item to someone who can't see its place (a
-        non-participant on a closed item): its title, else its kind."""
+        """What to call the item to someone who can't see its place (see
+        item_visibility): its title, else its kind."""
         return self.title or self.kind.value.capitalize()
 
 

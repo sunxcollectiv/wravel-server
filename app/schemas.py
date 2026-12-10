@@ -983,9 +983,16 @@ class TripItemRead(TimeSpanRead):
     trip_id: uuid.UUID
     kind: TripItemKind
     visibility: TripItemVisibility
-    # True when the caller isn't a participant on a closed item: they get its
-    # kind, title and times, and every other detail below is blanked.
+    # True when the item is closed and the caller is neither on it nor an
+    # owner: they get its outline and every other detail below is blanked. The
+    # outline is the kind, title, times and `participants`; a stay's also
+    # keeps `place`, a transit's `area` and `end_area`
+    # (see app.services.item_visibility).
     redacted: bool = False
+    # What the caller may do to it. Always false on a redacted item.
+    can_edit: bool = False
+    can_delete: bool = False
+    can_change_visibility: bool = False
     requirement: TripItemRequirement | None
     # As written; null when the item goes by its place.
     title: str | None
@@ -1023,8 +1030,18 @@ class TripItemRead(TimeSpanRead):
     # longer matches exactly what the booking said. Null if never.
     edited_at: datetime | None
     edited_by: UserRead | None
-    # Who the item is for. Callers find their own entry by member.user.id.
+    # Who the item is for. Callers find their own entry by member.user.id. On
+    # a redacted item, who without their answers or rooms.
     participants: list[ParticipantRead]
+    # The trip members it belongs to: who may delete it and change its
+    # visibility. An owner needn't be a participant.
+    owners: list[TripMemberRead] = Field(
+        default_factory=list, validation_alias="owner_members", serialization_alias="owners"
+    )
+    # Transit only: the areas it leaves from and arrives in (its places'
+    # areas). All a redacted transit says of where.
+    area: AreaRead | None = None
+    end_area: AreaRead | None = None
     created_at: datetime
     updated_at: datetime
 
