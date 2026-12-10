@@ -96,7 +96,7 @@ def test_item_round_trip_with_places(client, make_user, admin, make_trip):
     assert item["ends_at_utc"] == "2026-04-14T00:30:00Z"
     assert item["tags"] == ["Transit", "JR"]
     assert item["requirement"] is None
-    assert item["visibility"] == "open"
+    assert item["visibility"] == "closed"  # a transit's default; only activities are open
     assert item["redacted"] is False
     assert item["created_by"]["email"] == "sun@example.com"
     # With no participants given, it's just for whoever added it.
@@ -437,7 +437,7 @@ def test_itinerary_groups_items_into_local_days(client, make_user, admin, make_t
     assert [entry["phase"] for entry in days[0]["items"]] == [None, "check_in", None, None]
     arrival = days[0]["items"][2]["item"]
     assert arrival["created_by"]["email"] == "sean@example.com"
-    assert arrival["visibility"] == "open"
+    assert arrival["visibility"] == "closed"
     assert [(p["member"]["email"], p["status"]) for p in arrival["participants"]] == [
         ("sean@example.com", None)
     ]
@@ -943,10 +943,10 @@ def test_deleting_an_item_cascades_its_segments_and_rsvps(
     sun, sean = make_user("sun"), make_user("sean")
     trip = make_trip(sun)
     url = f"/trips/{trip['id']}/items"
-    add_member(trip["id"], sun, sean)
+    sean_id = add_member(trip["id"], sun, sean)["id"]
 
     # A plain transit hop auto-builds a single leg from its own ends; the
-    # creator is its participant, and a member's RSVP adds them as another.
+    # creator is its participant and owner, and Sean is added to it and answers.
     item = client.post(
         url,
         json={
@@ -958,6 +958,12 @@ def test_deleting_an_item_cascades_its_segments_and_rsvps(
         headers=sun,
     ).json()
     item_id = uuid.UUID(item["id"])
+    on_it = [item["participants"][0]["member"]["id"], sean_id]
+    client.patch(
+        f"{url}/{item['id']}",
+        json={"participants": [{"member_id": member_id} for member_id in on_it]},
+        headers=sun,
+    )
     client.put(f"{url}/{item['id']}/rsvp", json={"status": "going"}, headers=sean)
 
     def _count(model, column) -> int:

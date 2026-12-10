@@ -508,13 +508,13 @@ def _legal_named_bob(client, make_user, make_trip, add_member):
     )
     trip = make_trip(sun)
     add_member(trip["id"], sun, bob)
-    return sun, trip
+    return sun, bob, trip
 
 
 def test_flight_goes_to_the_member_with_that_legal_name(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(client, image_extractor, sun, _flight(ExtractedTraveler(name="MARLOWE/ROBERT MR")))
     assert _for(client, trip, sun) == ["bob@example.com"]
 
@@ -522,15 +522,17 @@ def test_flight_goes_to_the_member_with_that_legal_name(
 def test_stay_goes_to_the_guest_with_that_legal_name(
     client, make_user, admin, make_trip, add_member, resend, mail_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _forward(client, admin, resend, mail_extractor, sun, _stay(ExtractedTraveler(name="Robert Marlowe")))
-    assert _for(client, trip, sun) == ["bob@example.com"]
+    # A stay is closed: Sun, who isn't on it, sees only that it's there.
+    assert _for(client, trip, sun) == []
+    assert _for(client, trip, bob) == ["bob@example.com"]
 
 
 def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(
         client, image_extractor, sun, _activity(ExtractedTraveler(name="Robert Lee Marlowe"))
     )
@@ -540,7 +542,7 @@ def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
 def test_display_name_still_matches_when_no_legal_name_fits(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(client, image_extractor, sun, _activity(ExtractedTraveler(name="Bobby")))
     assert _for(client, trip, sun) == ["bob@example.com"]
 
@@ -556,4 +558,4 @@ def test_a_marked_surname_from_the_booking_picks_between_reversed_names(
     add_member(trip["id"], sun, wong)
     traveler = ExtractedTraveler(name="Wong Lee", surname="LEE")  # LEE/WONG MR
     _upload(client, image_extractor, sun, _stay(traveler))
-    assert _for(client, trip, sun) == ["wong@example.com"]
+    assert _for(client, trip, wong) == ["wong@example.com"]  # closed: only its guest sees who

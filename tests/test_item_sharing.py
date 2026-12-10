@@ -1,9 +1,13 @@
 """Who an item is for (its participants) and what everyone else sees of it
 (its visibility: private, open or closed)."""
 
+import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import select
+
+from app.models import TripItemOwner
 
 FIRST_AT = datetime(2026, 4, 10, 9, 0)  # floating wall time; the wedding needs no zone
 
@@ -288,3 +292,60 @@ def test_closed_lodging_hides_its_stay_details(client, wedding):
     [seen] = client.get(f"{url}/items", headers=amy).json()
     assert seen["redacted"] is True and seen["lodging"] is None
     assert seen["booking_number"] is None
+
+
+STAY = {"kind": "lodging", "title": "Ryokan", "ends_at": (FIRST_AT + timedelta(days=2)).isoformat()}
+
+
+def test_only_activities_can_be_open(client, wedding):
+    url, sun, add = (wedding[k] for k in ("url", "sun", "add"))
+
+    # Left to itself an activity is open, a stay or a transit closed.
+    assert add(sun, title="Tea ceremony")["visibility"] == "open"
+    stay = add(sun, **STAY)
+    flight = add(sun, kind="transit", title="Flight home")
+    assert stay["visibility"] == flight["visibility"] == "closed"
+
+    # Neither can be made open, at creation or after; private is fine.
+    for fields in (STAY, {"kind": "transit", "title": "Taxi"}):
+        payload = {**fields, "starts_at": FIRST_AT.isoformat(), "visibility": "open"}
+        assert client.post(f"{url}/items", json=payload, headers=sun).status_code == 422
+    for item in (stay, flight):
+        item_url = f"{url}/items/{item['id']}"
+        assert client.patch(item_url, json={"visibility": "open"}, headers=sun).status_code == 422
+        hidden = client.patch(item_url, json={"visibility": "private"}, headers=sun)
+        assert hidden.status_code == 200 and hidden.json()["visibility"] == "private"
+
+
+def test_an_open_activity_closes_when_it_becomes_a_booking(client, wedding):
+    url, sun, add = (wedding[k] for k in ("url", "sun", "add"))
+    ride = add(sun, title="Ride to the venue")
+    item_url = f"{url}/items/{ride['id']}"
+
+    # Asking for both at once is refused; the kind alone takes the visibility with it.
+    both = {"kind": "transit", "visibility": "open"}
+    assert client.patch(item_url, json=both, headers=sun).status_code == 422
+    changed = client.patch(item_url, json={"kind": "transit"}, headers=sun)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["visibility"] == "closed"
+
+    # Back to an activity, it can be opened again, but isn't on its own.
+    back = client.patch(item_url, json={"kind": "activity"}, headers=sun).json()
+    assert back["visibility"] == "closed"
+    opened = client.patch(item_url, json={"visibility": "open"}, headers=sun)
+    assert opened.status_code == 200 and opened.json()["visibility"] == "open"
+
+
+def test_whoever_adds_an_item_owns_it_on_it_or_not(client, wedding, session):
+    sun, sean, ids, add = (wedding[k] for k in ("sun", "sean", "ids", "add"))
+    own = add(sean, title="Call home")
+    for_grandma = add(sun, participants=["grandma"], title="Grandma's taxi")
+
+    def owners(item) -> list[str]:
+        rows = session.scalars(
+            select(TripItemOwner.member_id).where(TripItemOwner.item_id == uuid.UUID(item["id"]))
+        )
+        return [str(member_id) for member_id in rows]
+
+    assert owners(own) == [ids["sean"]]
+    assert owners(for_grandma) == [ids["sun"]]

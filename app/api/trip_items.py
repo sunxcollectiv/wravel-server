@@ -17,12 +17,14 @@ from app.models import (
     TripItemKind,
     TripItemLodging,
     TripItemLodgingRoom,
+    TripItemOwner,
     TripItemParticipant,
     TripItemTransitSegment,
     TripItemVisibility,
     TripMember,
     User,
 )
+from app.models.trip_item import default_visibility
 from app.schemas import (
     LodgingRoomSet,
     ParticipantSet,
@@ -67,6 +69,11 @@ def _check_stay(kind: TripItemKind, starts_at: datetime, ends_at: datetime | Non
         raise _unprocessable("a stay needs a check-out (ends_at)")
     if ends_at.date() <= starts_at.date():
         raise _unprocessable("a stay must check out on a later date than it checks in")
+
+
+def _check_visibility(kind: TripItemKind, visibility: TripItemVisibility) -> None:
+    if visibility is TripItemVisibility.OPEN and kind is not TripItemKind.ACTIVITY:
+        raise _unprocessable("only an activity can be open; a stay or a transit is closed or private")
 
 
 def viewer(session: Session, trip: Trip, user: User) -> TripMember:
@@ -372,8 +379,12 @@ def build_trip_item(
     to the session — shared by the create route and the mail-import stage, so
     segment building, span roll-up, and time/zone resolution stay in one place.
     The caller commits. With no participants given, the item is just for its
-    creator."""
+    creator, who owns it either way. With no visibility given, it gets its
+    kind's (see default_visibility)."""
     values = payload.model_dump()
+    if values["visibility"] is None:
+        values["visibility"] = default_visibility(payload.kind)
+    _check_visibility(payload.kind, values["visibility"])
     segments_payload = values.pop("segments", None)
     lodging_payload = values.pop("lodging", None)
     values.pop("rooms", None)
@@ -390,6 +401,8 @@ def build_trip_item(
     _check_named(values["title"], values["place_id"])
     _check_stay(payload.kind, values["starts_at"], values["ends_at"])
     item = TripItem(**values, trip_id=trip.id, created_by_id=user.id)
+    creator = viewer(session, trip, user)
+    item.owners.append(TripItemOwner(member_id=creator.id))
     item.transit_segments = segments
     _set_lodging(item, lodging_payload, values["start_timezone"])
     known = (
@@ -400,7 +413,7 @@ def build_trip_item(
     if payload.participants is not None:
         _set_participants(item, payload.participants, known)
     else:
-        item.participants.append(TripItemParticipant(member_id=viewer(session, trip, user).id))
+        item.participants.append(TripItemParticipant(member_id=creator.id))
     if payload.rooms:
         _set_rooms(item, payload.rooms, known)
     session.add(item)
@@ -574,6 +587,13 @@ def update_item(
         raise _unprocessable("only lodging items have lodging details")
     if payload.rooms and not now_lodging:
         raise _unprocessable("only lodging items have rooms")
+    if "visibility" in changes:
+        _check_visibility(resulting_kind, changes["visibility"])
+    elif resulting_kind is not TripItemKind.ACTIVITY and (
+        item.visibility is TripItemVisibility.OPEN
+    ):
+        # An open activity turning into a stay or a transit closes with it.
+        changes["visibility"] = TripItemVisibility.CLOSED
     span_edited = any(field in changes for field in SPAN_FIELDS)
 
     if segments_payload is not None:

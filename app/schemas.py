@@ -792,7 +792,9 @@ class TripItemCreate(BaseModel):
     # How much the participants are expected to be there; a label only.
     requirement: TripItemRequirement | None = None
     # What people who aren't participants see. Participants always see it all.
-    visibility: TripItemVisibility = TripItemVisibility.OPEN
+    # Left out, an activity is open and a stay or a transit closed; only an
+    # activity can be open.
+    visibility: TripItemVisibility | None = None
     # Needed unless the item has a place (for a segmented transit, its first
     # leg's), whose name then stands in for it.
     title: str | None = Field(default=None, min_length=1, max_length=200)
