@@ -205,6 +205,25 @@ def test_closed_transit_shows_in_full_to_everyone(client, wedding, admin):
     assert fixed.json()["notes"] == "Seat 14C"
 
 
+def test_answering_is_no_way_onto_a_closed_item(client, wedding):
+    url, sun, sean, amy, add = (wedding[k] for k in ("url", "sun", "sean", "amy", "add"))
+    dinner = add(
+        sean, participants=["sean", "amy"], title="Anniversary dinner", visibility="closed",
+        notes="Table 4",
+    )
+    rsvp_url = f"{url}/items/{dinner['id']}/rsvp"
+
+    # Sun sees that it's on, but can't answer her way into its details.
+    assert client.put(rsvp_url, json={"status": "going"}, headers=sun).status_code == 403
+    seen = client.get(f"{url}/items/{dinner['id']}", headers=sun).json()
+    assert seen["redacted"] is True and seen["notes"] is None
+
+    # Those on it answer as before.
+    answered = client.put(rsvp_url, json={"status": "going"}, headers=amy)
+    assert answered.status_code == 200, answered.text
+    assert _rsvps(answered.json()) == {"sean@example.com": None, "amy@example.com": "going"}
+
+
 def test_rsvps_add_you_and_clearing_keeps_you_on(client, wedding):
     url, sun, sean, add = (wedding[k] for k in ("url", "sun", "sean", "add"))
     dinner = add(sun, participants=["sun"], title="Dinner")

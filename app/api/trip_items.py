@@ -19,6 +19,7 @@ from app.models import (
     TripItemLodgingRoom,
     TripItemParticipant,
     TripItemTransitSegment,
+    TripItemVisibility,
     TripMember,
     User,
 )
@@ -665,11 +666,17 @@ def set_rsvp(
     user: CurrentUser,
     session: SessionDep,
 ) -> TripItemRead:
-    """Record the caller's answer, adding them as a participant if they weren't."""
+    """Record the caller's answer. On an open item that adds them as a
+    participant if they weren't one; a closed item is joined by being added to
+    it, so answering isn't a way onto it (403)."""
     member = viewer(session, trip, user)
     item = _get_item(session, trip, member, item_id)
     row = next((p for p in item.participants if p.member_id == member.id), None)
     if row is None:
+        if item.visibility is not TripItemVisibility.OPEN:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Only the item's participants can answer for it"
+            )
         item.participants.append(TripItemParticipant(member_id=member.id, status=payload.status))
     else:
         row.status = payload.status
