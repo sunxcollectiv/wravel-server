@@ -6,7 +6,8 @@ Items get owners (`trip_item_owners`, by trip member): the people who may
 delete an item and change its visibility. Each existing item goes to whoever
 added it, if they're still on its trip with an account. Otherwise to the
 participant with an account who has been on it longest. An item with neither
-(its people have no accounts) is left with no owner.
+(its people have no accounts) goes to the trip's organizers, so there's always
+someone who can tidy it away.
 
 Only an activity can be open to the whole trip now. Every open stay and
 transit becomes closed, and a check constraint keeps it that way.
@@ -69,6 +70,18 @@ def upgrade() -> None:
         JOIN trip_members m ON m.id = p.member_id AND m.user_id IS NOT NULL
         WHERE NOT EXISTS (SELECT 1 FROM trip_item_owners o WHERE o.item_id = p.item_id)
         ORDER BY p.item_id, p.created_at, p.member_id
+        """
+    )
+    # Failing that too, the trip's organizers: nobody with an account has a
+    # claim on it, and someone has to be able to remove it.
+    op.execute(
+        """
+        INSERT INTO trip_item_owners (item_id, member_id)
+        SELECT i.id, m.id
+        FROM trip_items i
+        JOIN trip_members m
+          ON m.trip_id = i.trip_id AND m.role = 'organizer' AND m.user_id IS NOT NULL
+        WHERE NOT EXISTS (SELECT 1 FROM trip_item_owners o WHERE o.item_id = i.id)
         """
     )
 
