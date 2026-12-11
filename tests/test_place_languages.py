@@ -338,3 +338,39 @@ def test_an_admin_sending_googles_old_hebrew_code_stores_the_current_one(
     assert patched.status_code == 200, patched.text
     read = client.get(f"/places/{place_id}", headers=sun | NEW_APP).json()
     assert read["name_language"] == "he"
+
+
+def test_an_older_caller_saving_the_name_it_was_shown_keeps_the_native_one(
+    client, make_user, admin, google_places
+):
+    sun = make_user("sun")
+    _japanese_hotel(google_places)
+    place_id = _create(client, sun)["id"]
+
+    # The admin tool sends no version, is shown English, and saves its whole form.
+    patched = client.patch(
+        f"/admin/places/{place_id}",
+        json={"name": EN_NAME, "address": EN_ADDRESS, "notes": "Late check-in"},
+        headers=admin,
+    )
+    assert patched.status_code == 200, patched.text
+    read = client.get(f"/places/{place_id}", headers=sun | NEW_APP).json()
+    assert (read["name"], read["name_language"]) == (JA_NAME, "ja")
+    assert (read["address"], read["address_language"]) == (JA_ADDRESS, "ja")
+    assert read["notes"] == "Late check-in"
+
+
+def test_linking_a_place_to_another_google_place_drops_the_old_ones_names(
+    client, make_user, admin, google_places
+):
+    sun = make_user("sun")
+    _japanese_hotel(google_places)
+    place_id = _create(client, sun)["id"]
+
+    patched = client.patch(
+        f"/admin/places/{place_id}", json={"google_place_id": "g-other"}, headers=admin
+    )
+    assert patched.status_code == 200, patched.text
+    read = client.get(f"/places/{place_id}", headers=sun | NEW_APP).json()
+    assert (read["name"], read["name_language"], read["names"]) == (EN_NAME, None, {})
+    assert (read["address"], read["address_language"], read["addresses"]) == (EN_ADDRESS, None, {})
