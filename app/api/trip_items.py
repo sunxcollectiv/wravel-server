@@ -1,12 +1,13 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import CurrentUser, Now, SessionDep, ViewableTrip, member_for
+from app.api.deps import ApiVersion, CurrentUser, Now, SessionDep, ViewableTrip, member_for
+from app.api_versions import OPEN_ONLY_ACTIVITIES
 from app.models import (
     EmailReceipt,
     ImageReceipt,
@@ -17,11 +18,14 @@ from app.models import (
     TripItemKind,
     TripItemLodging,
     TripItemLodgingRoom,
+    TripItemOwner,
     TripItemParticipant,
     TripItemTransitSegment,
+    TripItemVisibility,
     TripMember,
     User,
 )
+from app.models.trip_item import default_visibility
 from app.schemas import (
     LodgingRoomSet,
     ParticipantSet,
@@ -36,7 +40,15 @@ from app.services.item_notifications import (
     notify_item_created,
     notify_item_updated,
 )
-from app.services.item_visibility import present_item, visible_items
+from app.services.item_visibility import (
+    can_change_visibility,
+    can_delete,
+    can_edit,
+    is_owner,
+    is_theirs,
+    present_item,
+    visible_items,
+)
 from app.services.timekeeping import to_local, to_utc
 from app.services.trip_groups import my_cluster
 from app.services.trip_matching import Stretch, match_trip
@@ -68,6 +80,59 @@ def _check_stay(kind: TripItemKind, starts_at: datetime, ends_at: datetime | Non
         raise _unprocessable("a stay must check out on a later date than it checks in")
 
 
+def _check_visibility(kind: TripItemKind, visibility: TripItemVisibility) -> None:
+    if visibility is TripItemVisibility.OPEN and kind is not TripItemKind.ACTIVITY:
+        raise _unprocessable("only an activity can be open; a stay or a transit is closed or private")
+
+
+def _new_owners(
+    session: Session,
+    trip: Trip,
+    item: TripItem,
+    member: TripMember,
+    owner_ids: list[uuid.UUID] | None,
+) -> list[uuid.UUID] | None:
+    """The owners an edit asks for, or None when it leaves them as they are.
+    403 unless the caller owns the item; 422 unless it keeps at least one
+    owner and each is on the trip with an account."""
+    if owner_ids is None:
+        return None
+    wanted = list(dict.fromkeys(owner_ids))
+    if set(wanted) == {row.member_id for row in item.owners}:
+        return None
+    if not is_owner(item, member.id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only the item's owners can change who owns it"
+        )
+    if not wanted:
+        raise _unprocessable("an item needs at least one owner")
+    able = set(
+        session.scalars(
+            select(TripMember.id).where(
+                TripMember.trip_id == trip.id,
+                TripMember.id.in_(wanted),
+                TripMember.user_id.is_not(None),
+            )
+        )
+    )
+    if able != set(wanted):
+        raise _unprocessable("owners must be members of the trip with an account")
+    return wanted
+
+
+def _opens_a_booking(
+    kind: TripItemKind, visibility: TripItemVisibility | None, api_version: date
+) -> bool:
+    """Whether an app from before OPEN_ONLY_ACTIVITIES is asking for an open
+    stay or transit. Those apps send "open" as a new item's default whatever
+    its kind, so it's stored as closed rather than refused."""
+    return (
+        api_version < OPEN_ONLY_ACTIVITIES
+        and visibility is TripItemVisibility.OPEN
+        and kind is not TripItemKind.ACTIVITY
+    )
+
+
 def viewer(session: Session, trip: Trip, user: User) -> TripMember:
     """The caller's member row. ViewableTrip has already checked there is one."""
     member = member_for(session, trip, user.id)
@@ -86,6 +151,9 @@ def with_item_details(query: Select[tuple[TripItem]]) -> Select[tuple[TripItem]]
         selectinload(TripItem.rooms),
         selectinload(TripItem.participants)
         .selectinload(TripItemParticipant.member)
+        .selectinload(TripMember.user),
+        selectinload(TripItem.owners)
+        .selectinload(TripItemOwner.member)
         .selectinload(TripMember.user),
         selectinload(TripItem.transit_segments).selectinload(
             TripItemTransitSegment.place
@@ -353,7 +421,8 @@ def list_items(
 ) -> list[TripItemRead]:
     """Every item on the trip the caller may see, in wall-clock order. Optional
     `kind` filters to one type (lodging/transit/activity/…). Private items show
-    only to their participants; closed items are redacted for non-participants."""
+    only to their participants and owners; closed items are cut down to an
+    outline for everyone else (see app.services.item_visibility)."""
     member = viewer(session, trip, user)
     # Wall-time order: floating items have no instant to sort by.
     query = with_item_details(visible_items(trip, member)).order_by(
@@ -361,7 +430,7 @@ def list_items(
     )
     if kind is not None:
         query = query.where(TripItem.kind == kind)
-    return [present_item(item, member.id) for item in session.scalars(query)]
+    return [present_item(item, member) for item in session.scalars(query)]
 
 
 def build_trip_item(
@@ -371,8 +440,12 @@ def build_trip_item(
     to the session — shared by the create route and the mail-import stage, so
     segment building, span roll-up, and time/zone resolution stay in one place.
     The caller commits. With no participants given, the item is just for its
-    creator."""
+    creator, who owns it either way. With no visibility given, it gets its
+    kind's (see default_visibility)."""
     values = payload.model_dump()
+    if values["visibility"] is None:
+        values["visibility"] = default_visibility(payload.kind)
+    _check_visibility(payload.kind, values["visibility"])
     segments_payload = values.pop("segments", None)
     lodging_payload = values.pop("lodging", None)
     values.pop("rooms", None)
@@ -389,6 +462,8 @@ def build_trip_item(
     _check_named(values["title"], values["place_id"])
     _check_stay(payload.kind, values["starts_at"], values["ends_at"])
     item = TripItem(**values, trip_id=trip.id, created_by_id=user.id)
+    creator = viewer(session, trip, user)
+    item.owners.append(TripItemOwner(member_id=creator.id))
     item.transit_segments = segments
     _set_lodging(item, lodging_payload, values["start_timezone"])
     known = (
@@ -399,7 +474,7 @@ def build_trip_item(
     if payload.participants is not None:
         _set_participants(item, payload.participants, known)
     else:
-        item.participants.append(TripItemParticipant(member_id=viewer(session, trip, user).id))
+        item.participants.append(TripItemParticipant(member_id=creator.id))
     if payload.rooms:
         _set_rooms(item, payload.rooms, known)
     session.add(item)
@@ -443,7 +518,11 @@ def _for_trip(payload: TripItemCreate, source: Trip, target: Trip) -> TripItemCr
 
 @router.post("", response_model=TripItemRead, status_code=status.HTTP_201_CREATED)
 def create_item(
-    payload: TripItemCreate, trip: ViewableTrip, user: CurrentUser, session: SessionDep
+    payload: TripItemCreate,
+    trip: ViewableTrip,
+    user: CurrentUser,
+    session: SessionDep,
+    api_version: ApiVersion,
 ) -> TripItemRead:
     """Anyone on the trip can add an item, for any of its members. With
     `notify_members`, the others who can see it are told.
@@ -452,13 +531,15 @@ def create_item(
     than the one it was posted to, when its times fit that one better (see
     _transit_trip); its participants move with it, as the same people. The
     response's `trip_id` says where it went."""
+    if _opens_a_booking(payload.kind, payload.visibility, api_version):
+        payload = payload.model_copy(update={"visibility": None})  # its kind's: closed
     target = _transit_trip(session, trip, user, payload)
     payload, trip = _for_trip(payload, trip, target), target
     item = build_trip_item(session, trip, user, payload)
     if payload.notify_members:
         notify_item_created(session, trip, item, user)
     session.commit()
-    return present_item(_refresh(session, item), viewer(session, trip, user).id)
+    return present_item(_refresh(session, item), viewer(session, trip, user))
 
 
 @router.get("/{item_id}", response_model=TripItemRead)
@@ -467,7 +548,7 @@ def read_item(
 ) -> TripItemRead:
     """One item by id, as the caller is allowed to see it (404 if they can't)."""
     member = viewer(session, trip, user)
-    return present_item(_get_item(session, trip, member, item_id), member.id)
+    return present_item(_get_item(session, trip, member, item_id), member)
 
 
 # The original is someone's own booking, served from our origin: never cache it
@@ -498,9 +579,9 @@ def read_source(
     item_id: uuid.UUID, trip: ViewableTrip, user: CurrentUser, session: SessionDep
 ) -> Response:
     """The original an imported item was read from — the uploaded screenshot,
-    or the forwarded email — so its participants can check the item against
-    it or show it to staff. Participants only (it can carry other travelers'
-    details): 403 for anyone else who can see the item. 404 when the item
+    or the forwarded email — so its people can check the item against it or
+    show it to staff. Its participants and owners only (it can carry other
+    travelers' details): 403 for anyone else who can see the item. 404 when the item
     wasn't imported, or its original is gone."""
     member = viewer(session, trip, user)
     item = _get_item(session, trip, member, item_id)
@@ -508,9 +589,10 @@ def read_source(
     if not item.has_source:
         raise no_original
     # Checked before loading the original, which can be megabytes.
-    if not any(row.member_id == member.id for row in item.participants):
+    if not is_theirs(item, member.id):
         raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "Only the item's participants can view its original"
+            status.HTTP_403_FORBIDDEN,
+            "Only the item's participants and owners can view its original",
         )
 
     if item.source_image_id is not None:
@@ -543,13 +625,22 @@ def update_item(
     user: CurrentUser,
     session: SessionDep,
     now: Now,
+    api_version: ApiVersion,
 ) -> TripItemRead:
-    """Anyone who can see the item can change it, for now. With
-    `notify_members`, the others who can see it are told what changed. A
+    """Change an item. Anyone on the trip may change an open one; a closed or
+    private one only its participants and owners (403). Its visibility is its
+    owners' to change (403 for anyone else), which includes turning an open
+    activity into a stay or a transit, since that closes it.
+
+    With `notify_members`, the others who can see it are told what changed. A
     change to the booking itself stamps `edited_at`/`edited_by` (see
     app.services.item_edits)."""
     member = viewer(session, trip, user)
     item = _get_item(session, trip, member, item_id)
+    if not can_edit(item, member):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only the item's participants and owners can change it"
+        )
     before = ItemSnapshot.of(item) if payload.notify_members else None
     booking_before = booking_state(item)
 
@@ -560,11 +651,13 @@ def update_item(
     rooms_sent = "rooms" in changes
     changes.pop("rooms", None)
     changes.pop("participants", None)
+    changes.pop("owner_ids", None)
     changes.pop("notify_members", None)
     for field in NOT_NULLABLE:
         if field in changes and changes[field] is None:
             raise _unprocessable(f"{field} cannot be null")
     check_places(session, changes)
+    new_owners = _new_owners(session, trip, item, member, payload.owner_ids)
 
     resulting_kind = changes.get("kind", item.kind)
     now_transit = resulting_kind is TripItemKind.TRANSIT
@@ -573,6 +666,21 @@ def update_item(
         raise _unprocessable("only lodging items have lodging details")
     if payload.rooms and not now_lodging:
         raise _unprocessable("only lodging items have rooms")
+    if _opens_a_booking(resulting_kind, changes.get("visibility"), api_version):
+        changes["visibility"] = TripItemVisibility.CLOSED
+    if "visibility" in changes:
+        _check_visibility(resulting_kind, changes["visibility"])
+    elif resulting_kind is not TripItemKind.ACTIVITY and (
+        item.visibility is TripItemVisibility.OPEN
+    ):
+        # An open activity turning into a stay or a transit closes with it.
+        changes["visibility"] = TripItemVisibility.CLOSED
+    if changes.get("visibility", item.visibility) is not item.visibility and (
+        not can_change_visibility(item, member)
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only the item's owners can change its visibility"
+        )
     span_edited = any(field in changes for field in SPAN_FIELDS)
 
     if segments_payload is not None:
@@ -624,6 +732,12 @@ def update_item(
         item.lodging = None
     for field, value in changes.items():
         setattr(item, field, value)
+    if new_owners is not None:
+        item.owners = [row for row in item.owners if row.member_id in new_owners] + [
+            TripItemOwner(member_id=member_id)
+            for member_id in new_owners
+            if not is_owner(item, member_id)
+        ]
     known = (
         _trip_member_ids(session, trip)
         if payload.participants is not None or payload.rooms
@@ -641,15 +755,19 @@ def update_item(
     if before is not None:
         notify_item_updated(session, trip, item, user, before)
     session.commit()
-    return present_item(_refresh(session, item), member.id)
+    return present_item(_refresh(session, item), member)
 
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_item(
     item_id: uuid.UUID, trip: ViewableTrip, user: CurrentUser, session: SessionDep
 ) -> None:
-    """Delete an item the caller can see. (Anyone who can see it may delete it, for now.)"""
-    item = _get_item(session, trip, viewer(session, trip, user), item_id)
+    """Delete an item. Its owners may; so may an organizer when it's open.
+    403 for anyone else who can see it."""
+    member = viewer(session, trip, user)
+    item = _get_item(session, trip, member, item_id)
+    if not can_delete(item, member):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the item's owners can delete it")
     session.delete(item)
     session.commit()
 
@@ -665,16 +783,22 @@ def set_rsvp(
     user: CurrentUser,
     session: SessionDep,
 ) -> TripItemRead:
-    """Record the caller's answer, adding them as a participant if they weren't."""
+    """Record the caller's answer. On an open item that adds them as a
+    participant if they weren't one; a closed item is joined by being added to
+    it, so answering isn't a way onto it (403)."""
     member = viewer(session, trip, user)
     item = _get_item(session, trip, member, item_id)
     row = next((p for p in item.participants if p.member_id == member.id), None)
     if row is None:
+        if item.visibility is not TripItemVisibility.OPEN:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Only the item's participants can answer for it"
+            )
         item.participants.append(TripItemParticipant(member_id=member.id, status=payload.status))
     else:
         row.status = payload.status
     session.commit()
-    return present_item(_refresh(session, item), member.id)
+    return present_item(_refresh(session, item), member)
 
 
 @router.delete("/{item_id}/rsvp", status_code=status.HTTP_204_NO_CONTENT)

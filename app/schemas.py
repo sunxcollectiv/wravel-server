@@ -792,7 +792,9 @@ class TripItemCreate(BaseModel):
     # How much the participants are expected to be there; a label only.
     requirement: TripItemRequirement | None = None
     # What people who aren't participants see. Participants always see it all.
-    visibility: TripItemVisibility = TripItemVisibility.OPEN
+    # Left out, an activity is open and a stay or a transit closed; only an
+    # activity can be open.
+    visibility: TripItemVisibility | None = None
     # Needed unless the item has a place (for a segmented transit, its first
     # leg's), whose name then stands in for it.
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -910,6 +912,10 @@ class TripItemUpdate(BaseModel):
     # Replaces who the item is for when present: members left out are dropped,
     # listed ones keep their answer unless a new status is sent.
     participants: ParticipantsIn | None = None
+    # Replaces who owns the item when present: trip members with an account,
+    # at least one. Only an owner may change it (to share the item with a
+    # co-owner, hand it over, or step down leaving another).
+    owner_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
     # Tell the trip's other members what changed, as with TripItemCreate.
     # Nothing is sent if the edit changes nothing.
     notify_members: bool = False
@@ -981,9 +987,16 @@ class TripItemRead(TimeSpanRead):
     trip_id: uuid.UUID
     kind: TripItemKind
     visibility: TripItemVisibility
-    # True when the caller isn't a participant on a closed item: they get its
-    # kind, title and times, and every other detail below is blanked.
+    # True when the item is closed and the caller is neither on it nor an
+    # owner: they get its outline and every other detail below is blanked. The
+    # outline is the kind, title, times and `participants`; a stay's also
+    # keeps `place`, a transit's `area` and `end_area`
+    # (see app.services.item_visibility).
     redacted: bool = False
+    # What the caller may do to it. Always false on a redacted item.
+    can_edit: bool = False
+    can_delete: bool = False
+    can_change_visibility: bool = False
     requirement: TripItemRequirement | None
     # As written; null when the item goes by its place.
     title: str | None
@@ -1021,8 +1034,18 @@ class TripItemRead(TimeSpanRead):
     # longer matches exactly what the booking said. Null if never.
     edited_at: datetime | None
     edited_by: UserRead | None
-    # Who the item is for. Callers find their own entry by member.user.id.
+    # Who the item is for. Callers find their own entry by member.user.id. On
+    # a redacted item, who without their answers or rooms.
     participants: list[ParticipantRead]
+    # The trip members it belongs to: who may delete it and change its
+    # visibility. An owner needn't be a participant.
+    owners: list[TripMemberRead] = Field(
+        default_factory=list, validation_alias="owner_members", serialization_alias="owners"
+    )
+    # Transit only: the areas it leaves from and arrives in (its places'
+    # areas). All a redacted transit says of where.
+    area: AreaRead | None = None
+    end_area: AreaRead | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -1524,3 +1547,21 @@ class AnnouncementRead(ReadModel):
     created_by_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+
+
+class MemberRemovalRequest(BaseModel):
+    # The members who'd come off the trip: one for a removal or for leaving,
+    # several for a roster edit that drops them together.
+    member_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+
+
+class MemberRemovalPreview(BaseModel):
+    """What removing members would do to the trip's items."""
+
+    # Items that would be deleted, because nobody would be left on them, as
+    # the caller sees them today.
+    deleted_items: list[TripItemRead]
+    # Private items that would be deleted too, which the caller can't see.
+    private_deleted_count: int
+    # Items that would stay and pass to a new owner.
+    reassigned_count: int

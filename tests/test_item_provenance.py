@@ -216,3 +216,17 @@ def test_each_booking_field_counts_as_an_edit(client, trip, image_extractor, bod
     edited = client.patch(f"{trip['url']}/{item['id']}", json=body, headers=trip["sun"])
     assert edited.status_code == 200, edited.text
     assert edited.json()["edited_at"] is not None
+
+
+def test_an_owner_who_is_not_on_an_item_sees_the_original(client, trip, image_extractor):
+    """Sun imported Sean's stay: she isn't staying, but the booking is hers to check."""
+    url, sun, sean, ids = trip["url"], trip["sun"], trip["sean"], trip["ids"]
+    _upload_stay(client, sun, image_extractor)
+    [item] = client.get(url, headers=sun).json()
+    moved = client.patch(
+        f"{url}/{item['id']}", json={"participants": [{"member_id": ids["sean"]}]}, headers=sun
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["has_source"] is True
+    for headers in (sun, sean):
+        assert client.get(f"{url}/{item['id']}/source", headers=headers).status_code == 200

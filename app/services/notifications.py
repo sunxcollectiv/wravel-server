@@ -31,6 +31,7 @@ from app.models import (
     NotificationPreference,
     Trip,
     TripItem,
+    TripItemOwner,
     TripItemParticipant,
     TripItemVisibility,
     TripMember,
@@ -192,9 +193,9 @@ def trip_audience(session: Session, trip: Trip, item: TripItem | None = None) ->
 
     Members without an account have no inbox and are left out. For an item
     this follows app.services.item_visibility: a private item reaches its
-    participants only. A closed item reaches everyone, but non-participants may
-    only see its kind, title and times, so keep anything else out of what you
-    write to them (or notify participants and the rest separately).
+    participants and owners only. A closed item reaches everyone, but people
+    who aren't its own may only see its outline, so keep anything else out of
+    what you write to them (or notify its people and the rest separately).
 
     Pass the result to `notify`, which drops the actor."""
     query = select(TripMember.user_id).where(
@@ -202,8 +203,15 @@ def trip_audience(session: Session, trip: Trip, item: TripItem | None = None) ->
     )
     if item is not None and item.visibility is TripItemVisibility.PRIVATE:
         query = query.where(
-            TripMember.id.in_(
-                select(TripItemParticipant.member_id).where(TripItemParticipant.item_id == item.id)
+            or_(
+                TripMember.id.in_(
+                    select(TripItemParticipant.member_id).where(
+                        TripItemParticipant.item_id == item.id
+                    )
+                ),
+                TripMember.id.in_(
+                    select(TripItemOwner.member_id).where(TripItemOwner.item_id == item.id)
+                ),
             )
         )
     return list(session.scalars(query))

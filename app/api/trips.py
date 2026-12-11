@@ -23,13 +23,15 @@ from app.models import (
     Trip,
     TripDay,
     TripGroup,
-    TripItemParticipant,
+    TripItemVisibility,
     TripMember,
     TripRole,
     User,
 )
 from app.schemas import (
     Itinerary,
+    MemberRemovalPreview,
+    MemberRemovalRequest,
     OwnershipTransfer,
     TripCreate,
     TripDayRead,
@@ -42,9 +44,9 @@ from app.schemas import (
     TripRead,
     TripUpdate,
 )
-from app.services import credits, pricing
+from app.services import credits, item_ownership, pricing
 from app.services.credits import InsufficientCredits, PriceChanged, Settlement
-from app.services.item_visibility import visible_items_for
+from app.services.item_visibility import is_theirs, present_item, visible_items_for
 from app.services.itinerary import build_itinerary
 from app.services.trip_days import sync_trip_days
 from app.services.trip_groups import group_links, my_cluster, split_primary
@@ -73,14 +75,17 @@ def _clean_area_ids(session: SessionDep, area_ids: list[uuid.UUID]) -> list[uuid
     return unique
 
 
-def _remove_member(session: SessionDep, trip: Trip, member: TripMember) -> None:
-    """They come off every item they were a participant on. Items they added
-    stay. The FK would cascade the rows, but removing them through each item
-    keeps any item already loaded in the session in step."""
-    answers = select(TripItemParticipant).where(TripItemParticipant.member_id == member.id)
-    for row in session.scalars(answers.options(selectinload(TripItemParticipant.item))):
-        row.item.participants.remove(row)  # delete-orphan
-    trip.members.remove(member)  # delete-orphan
+def _remove_members(session: SessionDep, trip: Trip, members: list[TripMember]) -> None:
+    """They come off every item they were on or owned, and off the trip. An
+    item left with no owner passes on, and one left with nobody goes (see
+    app.services.item_ownership)."""
+    if not members:
+        return
+    leaving = {member.id for member in members}
+    touched = session.scalars(with_item_details(item_ownership.items_of(trip, leaving)))
+    item_ownership.settle(session, trip, touched, gone=leaving)
+    for member in members:
+        trip.members.remove(member)  # delete-orphan
 
 
 def _member_or_404(trip: Trip, member_id: uuid.UUID) -> TripMember:
@@ -125,9 +130,11 @@ def _set_members(
             member.name = entry.name
     if replace:
         listed = {entry.email for entry in entries}
-        for member in list(trip.members):
-            if member.email not in listed and member.user_id != trip.owner_id:
-                _remove_member(session, trip, member)
+        _remove_members(
+            session,
+            trip,
+            [m for m in trip.members if m.email not in listed and m.user_id != trip.owner_id],
+        )
 
 
 def attach_areas(session: SessionDep, trips: list[Trip]) -> None:
@@ -426,7 +433,8 @@ def read_itinerary(
     trip: ViewableTrip, user: CurrentUser, session: SessionDep, api_version: ApiVersion
 ) -> Itinerary:
     """Everyone's plans in one view, each item as the caller gets to see it:
-    private items only if they're on them, closed ones cut down unless they are.
+    private items only if they're on them or own them, closed ones cut down
+    to an outline unless they are.
     The shape of transit entries depends on the API version (see build_itinerary).
 
     Merged across the trip's group: every trip in it the caller is on, so any
@@ -438,7 +446,7 @@ def read_itinerary(
         trip,
         trips,
         list(items),
-        {member.trip_id: member.id for member in members},
+        {member.trip_id: member for member in members},
         group_links(session, [trip.group_id]),
         api_version=api_version,
     )
@@ -569,8 +577,11 @@ def remove_member(
 ) -> None:
     """Organizers can remove anyone but the owner; a member can remove themself (leave).
 
-    Their personal items and RSVPs go with them; group items they posted
-    stay. If they were a paid-for extra, that goes back to the trip's owner
+    They come off every item they were on or owned. An item that leaves
+    with no owner passes to another of its participants (or the organizers,
+    if none has an account), and one that leaves with nobody on it is deleted:
+    POST …/members/removal-preview says which, to warn before this. If they
+    were a paid-for extra, that goes back to the trip's owner
     while the trip is more than a day from starting."""
     member = _member_or_404(trip, member_id)
     if member.user_id != user.id and not is_organizer(session, trip, user):
@@ -578,6 +589,38 @@ def remove_member(
     if member.user_id == trip.owner_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "The owner can't be removed from their trip")
     with session.begin_nested():
-        _remove_member(session, trip, member)
+        _remove_members(session, trip, [member])
         _settle(session, trip, user, now, None)
     session.commit()
+
+
+@router.post("/{trip_id}/members/removal-preview", response_model=MemberRemovalPreview)
+def preview_member_removal(
+    payload: MemberRemovalRequest, trip: ViewableTrip, user: CurrentUser, session: SessionDep
+) -> MemberRemovalPreview:
+    """What removing these members (or leaving, for the caller's own row) would
+    do to the trip's items, for a warning before it's done. Changes nothing.
+    Organizers may ask about anyone but the owner; a member about themself.
+
+    Items that would be deleted come back as the caller sees them today (an
+    outline for a closed one that isn't theirs). Private ones they can't see
+    are only counted."""
+    members = [_member_or_404(trip, member_id) for member_id in dict.fromkeys(payload.member_ids)]
+    if any(m.user_id != user.id for m in members) and not is_organizer(session, trip, user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only organizers can remove others")
+    if any(m.user_id == trip.owner_id for m in members):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The owner can't be removed from their trip")
+    leaving = {member.id for member in members}
+    touched = session.scalars(with_item_details(item_ownership.items_of(trip, leaving)))
+    outcome = item_ownership.plan(trip, touched, gone=leaving)
+    caller = viewer(session, trip, user)
+    shown = [
+        item
+        for item in outcome.deleted
+        if item.visibility is not TripItemVisibility.PRIVATE or is_theirs(item, caller.id)
+    ]
+    return MemberRemovalPreview(
+        deleted_items=[present_item(item, caller) for item in shown],
+        private_deleted_count=len(outcome.deleted) - len(shown),
+        reassigned_count=len(outcome.reassigned),
+    )

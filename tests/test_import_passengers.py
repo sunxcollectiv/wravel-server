@@ -508,13 +508,13 @@ def _legal_named_bob(client, make_user, make_trip, add_member):
     )
     trip = make_trip(sun)
     add_member(trip["id"], sun, bob)
-    return sun, trip
+    return sun, bob, trip
 
 
 def test_flight_goes_to_the_member_with_that_legal_name(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(client, image_extractor, sun, _flight(ExtractedTraveler(name="MARLOWE/ROBERT MR")))
     assert _for(client, trip, sun) == ["bob@example.com"]
 
@@ -522,15 +522,16 @@ def test_flight_goes_to_the_member_with_that_legal_name(
 def test_stay_goes_to_the_guest_with_that_legal_name(
     client, make_user, admin, make_trip, add_member, resend, mail_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _forward(client, admin, resend, mail_extractor, sun, _stay(ExtractedTraveler(name="Robert Marlowe")))
-    assert _for(client, trip, sun) == ["bob@example.com"]
+    # A stay is closed, but Sun forwarded it, so she owns it and sees it too.
+    assert _for(client, trip, sun) == _for(client, trip, bob) == ["bob@example.com"]
 
 
 def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(
         client, image_extractor, sun, _activity(ExtractedTraveler(name="Robert Lee Marlowe"))
     )
@@ -540,7 +541,7 @@ def test_activity_goes_to_the_member_its_booked_under_by_legal_name(
 def test_display_name_still_matches_when_no_legal_name_fits(
     client, make_user, make_trip, add_member, image_extractor
 ):
-    sun, trip = _legal_named_bob(client, make_user, make_trip, add_member)
+    sun, bob, trip = _legal_named_bob(client, make_user, make_trip, add_member)
     _upload(client, image_extractor, sun, _activity(ExtractedTraveler(name="Bobby")))
     assert _for(client, trip, sun) == ["bob@example.com"]
 

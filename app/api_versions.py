@@ -19,3 +19,10 @@ ORIGINAL = date.min
 # The itinerary sends a `departure` per transit leg, not just the first, and
 # names each transit entry's leg with `segment_id`.
 PER_LEG_DEPARTURES = date(2026, 12, 7)
+
+# Asking for an open stay or transit is refused (422): only an activity can be
+# open. Apps from before this offered "open" for every kind, and made it the
+# default for a new item, so from them it is quietly stored as closed instead.
+# What anyone may see or do doesn't depend on the version: those rules hold
+# for every app.
+OPEN_ONLY_ACTIVITIES = date(2026, 12, 9)

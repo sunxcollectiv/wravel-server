@@ -3,7 +3,14 @@ from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
 from app.api_versions import PER_LEG_DEPARTURES
-from app.models import Place, Trip, TripItem, TripItemKind, TripItemTransitSegment
+from app.models import (
+    Place,
+    Trip,
+    TripItem,
+    TripItemKind,
+    TripItemTransitSegment,
+    TripMember,
+)
 from app.schemas import (
     Itinerary,
     ItineraryDay,
@@ -14,7 +21,7 @@ from app.schemas import (
     TripRead,
 )
 from app.services.google_places import place_needs_refresh
-from app.services.item_visibility import present_item
+from app.services.item_visibility import outline_shows_place, present_item
 from app.services.trip_groups import Links, day_owner
 
 
@@ -74,8 +81,16 @@ def _transit_entries(
     with no real arrival (a single leg that lands at its departure time, or
     never) stays one unphased entry, the way any other single-ended item does.
 
-    Transit is never redacted (see item_visibility), so its legs are always
-    there to show."""
+    Someone who only gets the booking's outline (see item_visibility) isn't
+    shown its legs: for them it is one departure and one arrival, by the
+    booking's own ends, with no layovers and no `segment_id`."""
+    if read.redacted:
+        if item.ends_at is None or item.ends_at == item.starts_at:
+            return [(item.starts_at, ItineraryEntry(item=read))]
+        return [
+            (item.starts_at, ItineraryEntry(item=read, phase="departure")),
+            (item.ends_at, ItineraryEntry(item=read, phase="arrival")),
+        ]
     legs = item.transit_segments
     first, last = legs[0], legs[-1]
     distinct = len(legs) > 1 or (first.ends_at is not None and first.ends_at != first.starts_at)
@@ -146,7 +161,7 @@ def build_itinerary(
     trip: Trip,
     trips: list[Trip],
     items: list[TripItem],
-    member_ids: dict[uuid.UUID, uuid.UUID],
+    members: dict[uuid.UUID, TripMember],
     links: Links,
     *,
     api_version: date,
@@ -154,7 +169,7 @@ def build_itinerary(
     """Group the items of `trips` (the caller's trips in `trip`'s group, by
     date; just `trip` when it stands alone) into calendar days by their wall
     times, each as the caller gets to see it on its own trip (see
-    item_visibility). `member_ids` maps each trip to the caller's member row
+    item_visibility). `members` maps each trip to the caller's member row
     on it. Each day says which trip it belongs to: on a date two trips share,
     the parent (see trip_groups.day_owner).
 
@@ -175,12 +190,14 @@ def build_itinerary(
     # that day: a flight arriving at 11:00 sorts by 11:00, not by when it left.
     items_by_day: dict[date, list[tuple[datetime, ItineraryEntry]]] = defaultdict(list)
     lodging_by_day: dict[date, list[LodgingStay]] = defaultdict(list)
-    detailed: list[TripItem] = []  # the items whose places the caller may see
+    # The items whose places the caller may see: those shown in full, and the
+    # stays whose outline still names the property.
+    detailed: list[TripItem] = []
 
     for item in items:
         start_day = item.starts_at.date()
-        read = present_item(item, member_ids[item.trip_id])
-        if not read.redacted:
+        read = present_item(item, members[item.trip_id])
+        if not read.redacted or outline_shows_place(item):
             detailed.append(item)
 
         if item.kind is TripItemKind.TRANSIT:

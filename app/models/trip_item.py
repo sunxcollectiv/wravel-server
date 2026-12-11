@@ -21,6 +21,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+from app.models.area import Area
 from app.models.base import LocalDateTime, TimestampMixin, UUIDPrimaryKeyMixin, str_enum
 from app.models.place import Place
 from app.models.trip import Trip, TripMember
@@ -80,14 +81,24 @@ class TripItemRequirement(StrEnum):
 
 
 class TripItemVisibility(StrEnum):
-    """What people on the trip who aren't participants see of an item.
-    Participants always see all of it."""
+    """What people on the trip who aren't an item's own (its participants and
+    owners) see of it. Its own people always see all of it."""
 
     PRIVATE = "private"  # nothing: the item doesn't exist for them
-    OPEN = "open"  # everything
-    # That something is on, and when: its kind, title and times. Except
-    # transit, which shows in full to everyone (see item_visibility).
+    # Everything. Activities only: a stay or a booking is its people's own
+    # arrangement, so lodging and transit are never open.
+    OPEN = "open"
+    # An outline: its kind, title, times and who's on it, plus a stay's
+    # property and the areas a transit runs between (see item_visibility).
     CLOSED = "closed"
+
+
+def default_visibility(kind: TripItemKind) -> TripItemVisibility:
+    """What an item of `kind` gets when nobody says: an activity is open to the
+    trip, a stay or a transit closed."""
+    return (
+        TripItemVisibility.OPEN if kind is TripItemKind.ACTIVITY else TripItemVisibility.CLOSED
+    )
 
 
 class RsvpStatus(StrEnum):
@@ -176,6 +187,10 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
         CheckConstraint(
             "transit_mode IS NULL OR kind = 'transit'", name="transit_mode_only_transit"
         ),
+        # Only an activity can be open to the whole trip (see TripItemVisibility).
+        CheckConstraint(
+            "kind = 'activity' OR visibility <> 'open'", name="open_only_activity"
+        ),
         # A stay always has a check-out, on a later (local) date than its
         # check-in: at least one night.
         CheckConstraint(
@@ -197,8 +212,9 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
     requirement: Mapped[TripItemRequirement | None] = mapped_column(
         str_enum(TripItemRequirement, "trip_item_requirement")
     )
+    # Always set by whoever makes the item (see default_visibility).
     visibility: Mapped[TripItemVisibility] = mapped_column(
-        str_enum(TripItemVisibility, "trip_item_visibility"), default=TripItemVisibility.OPEN
+        str_enum(TripItemVisibility, "trip_item_visibility")
     )
     # Optional when the item has a place: it's then known by the place's name
     # (see display_title). The API requires one or the other.
@@ -231,8 +247,8 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
     end_place_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("places.id", ondelete="SET NULL")
     )
-    # Who added it. Grants nothing: what someone sees depends on whether
-    # they're a participant.
+    # Who added it, for the record. It grants nothing by itself: whoever adds
+    # an item starts out as its owner (see `owners`), and that can move on.
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -271,6 +287,13 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
         passive_deletes=True,
         order_by="TripItemParticipant.created_at",
     )
+    # Who the item belongs to (see TripItemOwner).
+    owners: Mapped[list[TripItemOwner]] = relationship(
+        back_populates="item",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TripItemOwner.created_at",
+    )
     # A transit booking's legs, in order. Always at least one for transit (a
     # plain hop is a single leg); empty for every other kind. The item's own
     # span (starts_at/ends_at, place/end_place) is kept as the first leg's
@@ -302,6 +325,27 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
     )
 
     @property
+    def owner_members(self) -> list[TripMember]:
+        """The trip members who own the item."""
+        return [row.member for row in self.owners]
+
+    @property
+    def area(self) -> Area | None:
+        """A transit's area of departure (its start place's), for telling the
+        trip where someone leaves from without naming the station. Null for
+        other kinds."""
+        if self.kind is not TripItemKind.TRANSIT or self.place is None:
+            return None
+        return self.place.area
+
+    @property
+    def end_area(self) -> Area | None:
+        """A transit's area of arrival (its end place's). Null for other kinds."""
+        if self.kind is not TripItemKind.TRANSIT or self.end_place is None:
+            return None
+        return self.end_place.area
+
+    @property
     def has_source(self) -> bool:
         """Whether the original it was imported from can still be fetched."""
         return self.source_email_receipt_id is not None or self.source_image_id is not None
@@ -316,8 +360,8 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
 
     @property
     def redacted_title(self) -> str:
-        """What to call the item to someone who can't see its place (a
-        non-participant on a closed item): its title, else its kind."""
+        """What to call the item to someone who can't see its place (see
+        item_visibility): its title, else its kind."""
         return self.title or self.kind.value.capitalize()
 
 
@@ -508,3 +552,23 @@ class TripItemParticipant(TimestampMixin, Base):
         primaryjoin="TripItemParticipant.room_id == TripItemLodgingRoom.id",
         foreign_keys=[room_id],
     )
+
+
+class TripItemOwner(TimestampMixin, Base):
+    """Who an item belongs to, by trip member: the ones who may delete it and
+    change its visibility. Whoever adds an item owns it to begin with, whether
+    or not they're on it (someone adding a parent's flight owns it without
+    being a participant), and an item can have several owners. Removing someone
+    from the trip takes their ownership with them."""
+
+    __tablename__ = "trip_item_owners"
+
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trip_items.id", ondelete="CASCADE"), primary_key=True
+    )
+    member_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trip_members.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+    item: Mapped[TripItem] = relationship(back_populates="owners")
+    member: Mapped[TripMember] = relationship()
