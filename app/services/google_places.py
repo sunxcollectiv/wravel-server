@@ -367,23 +367,36 @@ def missing_native_language(place: Place) -> str | None:
     return language
 
 
+def fetch_native_details(
+    client: GooglePlacesClient, google_place_id: str, details: dict[str, Any]
+) -> tuple[dict[str, Any], str] | None:
+    """Ask Google for a place again, in the language of the country the
+    English `details` put it in. Returns that answer and the language asked
+    for, to hand to apply_native_names; None when the country is an
+    English-named one (no call is made) or Google can't answer. Best-effort:
+    a place that gets None keeps what it has until its next refresh."""
+    language = native_language(details)
+    if language == ENGLISH:
+        return None
+    try:
+        native = client.fetch_place(
+            google_place_id, language=language, field_mask=NATIVE_FIELD_MASK
+        )
+    except GooglePlacesError:
+        return None
+    return native, language
+
+
 def fetch_native_names(
     client: GooglePlacesClient, place: Place, details: dict[str, Any]
 ) -> None:
     """After apply_google_place with the English `details`: ask Google again in
-    the place's own language and apply that. No call is made for a place in an
-    English-named country. Best-effort: on a Google failure the place keeps
-    what it has, to be tried again at its next refresh."""
-    language = native_language(details)
-    if language == ENGLISH or place.google_place_id is None:
+    the place's own language and apply that (see fetch_native_details)."""
+    if place.google_place_id is None:
         return
-    try:
-        native = client.fetch_place(
-            place.google_place_id, language=language, field_mask=NATIVE_FIELD_MASK
-        )
-    except GooglePlacesError:
-        return
-    apply_native_names(place, native, language)
+    found = fetch_native_details(client, place.google_place_id, details)
+    if found is not None:
+        apply_native_names(place, *found)
 
 
 def _component(details: dict[str, Any], *types: str) -> str | None:
