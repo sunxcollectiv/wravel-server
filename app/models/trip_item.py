@@ -353,9 +353,15 @@ class TripItem(UUIDPrimaryKeyMixin, TimestampMixin, LocalTimeSpan, Base):
     @property
     def display_title(self) -> str:
         """What to call the item: its title, else its place's name, else its kind
-        (a place can be unnamed, or deleted out from under the item)."""
+        (a place can be unnamed, or deleted out from under the item).
+
+        This is text the server chooses, so it is in the one language the
+        server writes in: English, like a notification. That holds for every
+        app version, and for a place stored under its native name. An app that
+        wants the name in another language builds it from `title` and
+        `place.names` itself."""
         if not self.title and self.place is not None and self.place.name:
-            return self.place.name
+            return self.place.name_in("en")
         return self.redacted_title
 
     @property

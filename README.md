@@ -156,6 +156,25 @@ one transaction.
 
 You rarely run it by hand: every merge to `main` runs it, as below.
 
+#### One-off: native place names
+
+Places are stored under their native name, with English beside it. A place
+from before that switches by itself the next time it is refreshed from Google
+(when a trip it is on is opened with its cache about 25 days old). To switch
+them all at once, run this once per environment after the deploy that adds
+`places.names`. It needs `GOOGLE_MAPS_API_KEY`, and makes one billed Place
+Details request per Google place outside an English-named country. Start with
+`--dry-run`, which asks Google nothing and prints the count:
+
+```bash
+docker compose run --rm app python scripts/backfill_native_place_names.py --dry-run
+```
+
+It is resumable, and leaves airports out unless given `--airports` (about
+2,000 more requests). An airport whose seeded name is the same as Google's
+English one switches to its native name like any other place; one whose
+seeded name differs keeps it, and gets the native name in `names` only.
+
 ### Automatic deploys
 
 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs the tests

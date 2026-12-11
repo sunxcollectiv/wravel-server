@@ -327,7 +327,7 @@ def test_places_client_sends_key_and_field_mask():
 
     assert _client(handler).fetch_place(HOTEL_PLACE_ID) == HOTEL_PLACE
     assert seen == {
-        "url": f"https://places.googleapis.com/v1/places/{HOTEL_PLACE_ID}",
+        "url": f"https://places.googleapis.com/v1/places/{HOTEL_PLACE_ID}?languageCode=en",
         "key": "test-key",
         "mask": FIELD_MASK,
     }

@@ -540,9 +540,9 @@ def test_place_details_carries_the_session_token():
         return httpx.Response(200, json={"id": "g-1"})
 
     _client(handler).fetch_place("g-1", session_token="sess-1")
-    assert seen["params"] == {"sessionToken": "sess-1"}
+    assert seen["params"] == {"languageCode": "en", "sessionToken": "sess-1"}
     _client(handler).fetch_place("g-1")
-    assert seen["params"] == {}
+    assert seen["params"] == {"languageCode": "en"}
 
 
 # --- geocoding areas (admin) ---

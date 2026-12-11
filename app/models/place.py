@@ -38,7 +38,17 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
     )
 
+    # name and address are in the place's own language when we know it (a
+    # Tokyo hotel's are Japanese), and name_language / address_language say
+    # which, as a BCP-47 code. Those are null when we can't tell: someone typed
+    # the value, or it was read off a booking. names / addresses hold every
+    # language Google has given us, {"en": ..., "ja": ...}, the native one
+    # included. Assign a new dict to change them: changes inside one aren't
+    # tracked. Apps older than api_versions.NATIVE_PLACE_NAMES are sent the
+    # English ones (see schemas.PlaceRead).
     name: Mapped[str | None] = mapped_column(String(200), index=True)
+    name_language: Mapped[str | None] = mapped_column(String(35))
+    names: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     category: Mapped[str | None] = mapped_column(String(60))
     # The short public code this kind of place is known by; what it means depends
     # on `category`. For category "airport" it is the IATA code ("LAX"). Other
@@ -47,6 +57,8 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(Text)
     photo_url: Mapped[str | None] = mapped_column(String(2048))
     address: Mapped[str | None] = mapped_column(String(500))
+    address_language: Mapped[str | None] = mapped_column(String(35))
+    addresses: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
     timezone: Mapped[str | None] = mapped_column(String(64))
@@ -66,6 +78,19 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     area: Mapped[Area | None] = relationship()
+
+    def name_in(self, language: str) -> str | None:
+        """The name in `language`. That is our own name unless it is known to
+        be in another language and Google gave us one in this."""
+        if self.name_language in (None, language):
+            return self.name
+        return (self.names or {}).get(language) or self.name
+
+    def address_in(self, language: str) -> str | None:
+        """The address in `language`, on the same terms as name_in."""
+        if self.address_language in (None, language):
+            return self.address
+        return (self.addresses or {}).get(language) or self.address
 
     @property
     def cover_photo(self) -> ResolvedPhoto | None:

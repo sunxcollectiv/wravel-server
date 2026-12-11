@@ -30,7 +30,7 @@ import re
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -143,8 +143,16 @@ def resolve_place(
         place_id = session.scalars(
             select(Place.id)
             .where(
-                func.lower(func.trim(Place.name)) == key[0],
-                func.lower(func.trim(Place.address)) == key[1],
+                # A booking is matched against the English name and address
+                # too: a Google place's own are in its native language.
+                or_(
+                    func.lower(func.trim(Place.name)) == key[0],
+                    func.lower(func.trim(Place.names["en"].astext)) == key[0],
+                ),
+                or_(
+                    func.lower(func.trim(Place.address)) == key[1],
+                    func.lower(func.trim(Place.addresses["en"].astext)) == key[1],
+                ),
             )
             .limit(1)
         ).first()
