@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Area, Place
+from app.services.place_languages import ENGLISH, native_language, normalise
 
 PLACE_DETAILS_URL = "https://places.googleapis.com/v1/places/{place_id}"
 # The Place Photo (New) media endpoint. {photo_name} is a photo resource name
@@ -26,6 +27,10 @@ FIELD_MASK = (
     "id,displayName,formattedAddress,location,timeZone,primaryType,types,"
     "googleMapsUri,addressComponents,photos"
 )
+
+# The second Place Details call, in the place's own language (see
+# place_languages): only the text that differs by language.
+NATIVE_FIELD_MASK = "id,displayName,formattedAddress"
 
 # Text Search (New). Results are Place objects, so the same fields can be asked
 # for with a "places." prefix and a result can be cached exactly like a Place
@@ -78,16 +83,28 @@ class GooglePlacesClient:
         self._api_key = api_key
         self._http = http or httpx.Client(timeout=10)
 
-    def fetch_place(self, place_id: str, *, session_token: str | None = None) -> dict[str, Any]:
-        """Place Details. Pass the autocomplete `session_token` when this is the
-        pick that ends a search, so the session is billed as one."""
+    def fetch_place(
+        self,
+        place_id: str,
+        *,
+        session_token: str | None = None,
+        language: str = ENGLISH,
+        field_mask: str = FIELD_MASK,
+    ) -> dict[str, Any]:
+        """Place Details, with its text in `language` (Google answers in the
+        closest language it has, and `displayName.languageCode` says which).
+        Pass the autocomplete `session_token` when this is the pick that ends
+        a search, so the session is billed as one."""
         if not self._api_key:
             raise GooglePlacesNotConfigured("GOOGLE_MAPS_API_KEY is not set")
+        params = {"languageCode": language}
+        if session_token:
+            params["sessionToken"] = session_token
         try:
             response = self._http.get(
                 PLACE_DETAILS_URL.format(place_id=place_id),
-                params={"sessionToken": session_token} if session_token else None,
-                headers={"X-Goog-Api-Key": self._api_key, "X-Goog-FieldMask": FIELD_MASK},
+                params=params,
+                headers={"X-Goog-Api-Key": self._api_key, "X-Goog-FieldMask": field_mask},
             )
         except httpx.HTTPError as exc:
             raise GooglePlacesError(f"Google Places request failed: {exc}") from exc
@@ -252,8 +269,50 @@ def simplify_category(primary_type: str | None) -> str | None:
     return CATEGORY_ALIASES.get(primary_type, primary_type) if primary_type else None
 
 
+# The column holding each field's text by language.
+_BY_LANGUAGE = {"name": "names", "address": "addresses"}
+
+
+def _record_text(place: Place, field: str, language: str, text: str) -> bool:
+    """Keep Google's `text` for `field` ("name" or "address") in `language`,
+    in place.names / place.addresses. Returns whether the place's own value
+    for that field is Google's to replace: empty, or one Google gave us before
+    (so not something a person typed or a booking printed)."""
+    by_language = _BY_LANGUAGE[field]
+    known = dict(getattr(place, by_language) or {})
+    current = getattr(place, field)
+    from_google = current is None or current in known.values()
+    known[language] = text
+    setattr(place, by_language, known)
+    return from_google
+
+
+def _apply_text(place: Place, details: dict[str, Any], language: str, *, native: bool) -> None:
+    """Record the name and address of a Place Details answer asked for in
+    `language`. The place's own name and address take Google's when they are
+    empty, when this is the `native` answer replacing an earlier Google one,
+    or when Google has changed its text in the language they are already in."""
+    display = details.get("displayName") or {}
+    language = normalise(language)
+    found = (
+        ("name", display.get("text"), normalise(display.get("languageCode") or language)),
+        ("address", details.get("formattedAddress"), language),
+    )
+    for field, value, spoken in found:
+        if not value:
+            continue
+        from_google = _record_text(place, field, spoken, value)
+        empty = getattr(place, field) is None
+        same_language = getattr(place, f"{field}_language") == spoken
+        if empty or (from_google and (native or same_language)):
+            setattr(place, field, value)
+            setattr(place, f"{field}_language", spoken)
+
+
 def apply_google_place(place: Place, details: dict[str, Any]) -> None:
     """Refresh the Google cache on a place and fill in anything we don't have.
+    `details` is the English answer; the place's native name comes from a
+    second one (see apply_native_names).
 
     Google's values never overwrite columns that already hold our own data —
     except a seeded airport's placeholder address, which isn't really data.
@@ -265,14 +324,15 @@ def apply_google_place(place: Place, details: dict[str, Any]) -> None:
 
     if details.get("formattedAddress") and has_seeded_address(place):
         place.address = details["formattedAddress"]
+        place.address_language = ENGLISH
+
+    _apply_text(place, details, ENGLISH, native=False)
 
     place.google_data = details
     place.google_fetched_at = datetime.now(UTC)
 
     coords = details.get("location") or {}
     fallbacks = {
-        "name": (details.get("displayName") or {}).get("text"),
-        "address": details.get("formattedAddress"),
         "latitude": coords.get("latitude"),
         "longitude": coords.get("longitude"),
         "timezone": (details.get("timeZone") or {}).get("id"),
@@ -281,6 +341,62 @@ def apply_google_place(place: Place, details: dict[str, Any]) -> None:
     for field, value in fallbacks.items():
         if getattr(place, field, None) is None and value is not None:
             setattr(place, field, value)
+
+
+def apply_native_names(place: Place, details: dict[str, Any], language: str) -> None:
+    """Put the place under its native name and address, from a Place Details
+    answer asked for in `language`, the language of the country it is in. A
+    name or address that isn't Google's (typed by someone, printed on a
+    booking) is left alone; Google's is still kept in names / addresses."""
+    _apply_text(place, details, language, native=True)
+
+
+def missing_native_language(place: Place) -> str | None:
+    """The language (Google's code) this place's native name and address have
+    still to be fetched in, going by its cached Google data; None when there
+    is nothing to fetch: it isn't a Google place with data, it is in an
+    English-named country, or we already have that language."""
+    if place.google_place_id is None or not place.google_data:
+        return None
+    language = native_language(place.google_data)
+    if language == ENGLISH:
+        return None
+    stored = normalise(language)
+    if stored in (place.names or {}) or stored in (place.addresses or {}):
+        return None
+    return language
+
+
+def fetch_native_details(
+    client: GooglePlacesClient, google_place_id: str, details: dict[str, Any]
+) -> tuple[dict[str, Any], str] | None:
+    """Ask Google for a place again, in the language of the country the
+    English `details` put it in. Returns that answer and the language asked
+    for, to hand to apply_native_names; None when the country is an
+    English-named one (no call is made) or Google can't answer. Best-effort:
+    a place that gets None keeps what it has until its next refresh."""
+    language = native_language(details)
+    if language == ENGLISH:
+        return None
+    try:
+        native = client.fetch_place(
+            google_place_id, language=language, field_mask=NATIVE_FIELD_MASK
+        )
+    except GooglePlacesError:
+        return None
+    return native, language
+
+
+def fetch_native_names(
+    client: GooglePlacesClient, place: Place, details: dict[str, Any]
+) -> None:
+    """After apply_google_place with the English `details`: ask Google again in
+    the place's own language and apply that (see fetch_native_details)."""
+    if place.google_place_id is None:
+        return
+    found = fetch_native_details(client, place.google_place_id, details)
+    if found is not None:
+        apply_native_names(place, *found)
 
 
 def _component(details: dict[str, Any], *types: str) -> str | None:
@@ -309,7 +425,9 @@ def apply_area_from_google(session: Session, place: Place, details: dict[str, An
         return  # the place is itself a city; it has no parent city to point at
 
     city = _component(details, *LOCALITY_TYPES)
-    if not city or (place.name and city.casefold() == place.name.casefold()):
+    # `city` is from the English answer, so it is compared with the English name.
+    name = place.name_in(ENGLISH)
+    if not city or (name and city.casefold() == name.casefold()):
         return
 
     area = session.scalar(select(Area).where(func.lower(Area.name) == city.lower()))

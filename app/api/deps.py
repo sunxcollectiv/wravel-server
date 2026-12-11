@@ -82,6 +82,15 @@ def get_api_version(
 ApiVersion = Annotated[date, Depends(get_api_version)]
 
 
+async def bind_api_version(version: ApiVersion) -> None:
+    """Makes the request's API version readable by response schemas
+    (`api_versions.current()`). On every route (see app/main.py). Async on
+    purpose: it runs in the request's own context, which the endpoint and the
+    response serialization then inherit. A sync dependency would set it in a
+    worker thread's copy, and lose it."""
+    api_versions.set_current(version)
+
+
 def get_admin_principal(
     session: SessionDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],

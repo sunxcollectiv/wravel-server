@@ -16,7 +16,7 @@ from app.api import (
     users,
     webhooks,
 )
-from app.api.deps import get_admin_principal
+from app.api.deps import bind_api_version, get_admin_principal
 
 DESCRIPTION = """
 Backend for Wravel, a collaborative trip-itinerary app.
@@ -62,6 +62,7 @@ app = FastAPI(
     version="0.1.0",
     description=DESCRIPTION,
     openapi_tags=TAGS_METADATA,
+    dependencies=[Depends(bind_api_version)],
 )
 
 app.include_router(auth.router)

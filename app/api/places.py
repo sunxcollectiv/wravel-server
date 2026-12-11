@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Text, case, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
+from app import api_versions
 from app.api.deps import CurrentUser, SessionDep
 from app.models import Area, Place
 from app.schemas import (
@@ -26,9 +27,11 @@ from app.services.google_places import (
     GooglePlacesNotConfigured,
     apply_area_from_google,
     apply_google_place,
+    fetch_native_names,
     get_google_places_client,
     place_needs_refresh,
 )
+from app.services.place_languages import ENGLISH
 from app.services.stay_linking import link_stay, linkable_stays
 
 log = logging.getLogger(__name__)
@@ -121,6 +124,7 @@ def _try_enrich(
         session.rollback()  # nothing applied yet; just drop the empty transaction
         return
     apply_google_place(place, details)
+    fetch_native_names(places, place, details)
     apply_area_from_google(session, place, details)
     session.commit()
 
@@ -197,8 +201,9 @@ def list_places(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[Place]:
-    """List saved places alphabetically by name. Optional `q` filters by name
-    (case-insensitive substring); paged with `limit`/`offset`."""
+    """List saved places alphabetically by name. Optional `q` filters by name,
+    in any language we have it in (case-insensitive substring); paged with
+    `limit`/`offset`."""
     query = (
         select(Place)
         .options(selectinload(Place.area))
@@ -207,7 +212,12 @@ def list_places(
         .offset(offset)
     )
     if q:
-        query = query.where(Place.name.icontains(q, autoescape=True))
+        query = query.where(
+            or_(
+                Place.name.icontains(q, autoescape=True),
+                cast(Place.names, Text).icontains(q, autoescape=True),
+            )
+        )
     return list(session.scalars(query))
 
 
@@ -226,7 +236,12 @@ def search_airports(
     if not term:
         return []
     code = Place.code
-    name = Place.name
+    # Matched and ranked by the English name, which is what an airport's code
+    # and most queries go with; the native name is matched too.
+    name = case(
+        (or_(Place.name_language.is_(None), Place.name_language == "en"), Place.name),
+        else_=func.coalesce(Place.names["en"].astext, Place.name),
+    )
     rank = case(
         (func.upper(code) == term.upper(), 0),
         (code.istartswith(term, autoescape=True), 1),
@@ -242,6 +257,7 @@ def search_airports(
             or_(
                 code.istartswith(term, autoescape=True),
                 name.icontains(term, autoescape=True),
+                Place.name.icontains(term, autoescape=True),
             ),
         )
         .order_by(rank, name, Place.id)
@@ -269,11 +285,31 @@ def update_place(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{field} cannot be null")
     if "area_id" in changes:
         _check_area(session, changes["area_id"])
+    # A name or address sent back as the caller was shown it isn't a retyping:
+    # an older caller, shown the English one, mustn't replace the native one
+    # by saving a form it didn't touch.
+    older = api_versions.current() < api_versions.NATIVE_PLACE_NAMES
+    for field in ("name", "address"):
+        if field not in changes:
+            continue
+        shown = {getattr(place, field)}
+        if older:
+            shown.add(getattr(place, f"{field}_in")(ENGLISH))
+        if changes[field] in shown:
+            del changes[field]
+        else:
+            # Retyped: in whatever language the caller says, or in none we know of.
+            changes.setdefault(f"{field}_language", None)
     if "google_place_id" in changes and changes["google_place_id"] != place.google_place_id:
         # The cache belongs to the old place. Unlinking on purpose counts as
         # looked up, so an imported stay isn't linked straight back.
         place.google_data = None
         place.google_fetched_at = datetime.now(UTC) if changes["google_place_id"] is None else None
+        # So do the names and addresses Google gave us for it. The place keeps
+        # its English ones as its own, as a place we never asked Google about.
+        place.name, place.address = place.name_in(ENGLISH), place.address_in(ENGLISH)
+        place.name_language = place.address_language = None
+        place.names = place.addresses = None
     elif place.google_place_id is None and changes.keys() & {"name", "address"}:
         place.google_fetched_at = None  # a corrected stay may match now
     for field, value in changes.items():
@@ -298,6 +334,7 @@ def refresh_place_from_google(
     with google_errors():
         details = places.fetch_place(place.google_place_id)
     apply_google_place(place, details)
+    fetch_native_names(places, place, details)
     apply_area_from_google(session, place, details)
     session.commit()
     return place

@@ -136,6 +136,61 @@ def test_opening_the_trip_links_the_stay_and_search_then_uses_it(client, stay, g
     assert circle["center"] == {"latitude": 13.74, "longitude": 100.55}
 
 
+THAI_NAME = "โรงแรมพาร์ค ไฮแอท กรุงเทพ"
+THAI_ADDRESS = "เซ็นทรัล เอ็มบาสซี 88 ถ. วิทยุ กรุงเทพมหานคร 10330"
+
+
+def _thai_hotel(google_places) -> dict:
+    """The search result, in Thailand, with its Thai name there to be asked for."""
+    hotel = _hotel()
+    hotel["addressComponents"].append({"longText": "Thailand", "shortText": "TH", "types": ["country"]})
+    google_places.native[("g-hotel", "th")] = {
+        "id": "g-hotel",
+        "displayName": {"text": THAI_NAME, "languageCode": "th"},
+        "formattedAddress": THAI_ADDRESS,
+    }
+    return hotel
+
+
+def test_linking_a_stay_fetches_its_native_name_and_address(client, stay, google_places):
+    sun, _, place_id = stay()
+    google_places.search_results = [_thai_hotel(google_places)]
+
+    place = _refresh(client, sun, place_id)[place_id]
+    assert google_places.native_calls == [("g-hotel", "th")]
+    assert place["names"] == {"en": "Park Hyatt Bangkok", "th": THAI_NAME}
+    assert place["addresses"]["th"] == THAI_ADDRESS
+    # An older app still gets what the booking said.
+    assert (place["name"], place["address"]) == ("Park Hyatt Bangkok", BANGKOK)
+    # The address is the booking's, so it stays for every app, with no language.
+    new = _refresh(client, sun | {"X-Wravel-API-Version": "2026-12-11"}, place_id)[place_id]
+    assert (new["address"], new["address_language"]) == (BANGKOK, None)
+    assert google_places.native_calls == [("g-hotel", "th")]  # not asked again
+
+
+def test_a_stay_linked_without_its_native_name_still_links(client, stay, google_places):
+    sun, _, place_id = stay()
+    hotel = _thai_hotel(google_places)
+    del google_places.native[("g-hotel", "th")]  # Google can't answer in Thai
+    google_places.search_results = [hotel]
+
+    place = _refresh(client, sun, place_id)[place_id]
+    assert place["google_place_id"] == "g-hotel"
+    assert place["names"] == {"en": "Park Hyatt Bangkok"}
+
+
+def test_a_stay_merged_into_a_place_we_have_asks_for_nothing_more(
+    client, session, stay, google_places
+):
+    sun, _, place_id = stay()
+    session.add(Place(name="Park Hyatt Bangkok", google_place_id="g-hotel"))
+    session.commit()
+    google_places.search_results = [_thai_hotel(google_places)]
+
+    _refresh(client, sun, place_id)
+    assert google_places.native_calls == []
+
+
 def test_an_unmatched_stay_is_asked_about_once_until_it_is_corrected(
     client, admin, stay, google_places
 ):

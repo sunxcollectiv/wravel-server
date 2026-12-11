@@ -114,7 +114,7 @@ class ItemSnapshot:
                 # Moving people between rooms is news, so occupants count here.
                 rooms_state(item, occupants=True),
             ),
-            place_name=item.place.name if item.place is not None else None,
+            place_name=item.place.name_in("en") if item.place is not None else None,
             kind=item.kind,
         )
 
@@ -140,7 +140,7 @@ def _item_name(item: TripItem, *, redacted: bool = False, quoted: bool = False) 
     """`redacted` names the item as someone who only gets its outline sees it:
     without its place, unless the outline shows that."""
     hidden = redacted and not outline_shows_place(item)
-    place_name = item.place.name if item.place is not None and not hidden else None
+    place_name = item.place.name_in("en") if item.place is not None and not hidden else None
     return _name(item.title, place_name, item.kind, quoted=quoted)
 
 

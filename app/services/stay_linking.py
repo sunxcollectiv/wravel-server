@@ -26,6 +26,8 @@ from app.services.google_places import (
     GooglePlacesClient,
     apply_area_from_google,
     apply_google_place,
+    apply_native_names,
+    fetch_native_details,
 )
 
 # Share of our address's words that Google's address must also have.
@@ -187,6 +189,13 @@ def linkable_stays(session: Session, places: list[Place]) -> set[Any]:
     )
 
 
+def _have_google_place(session: Session, google_place_id: str) -> bool:
+    return (
+        session.scalar(select(Place.id).where(Place.google_place_id == google_place_id))
+        is not None
+    )
+
+
 def link_stay(
     session: Session, client: GooglePlacesClient, place: Place
 ) -> tuple[Place | None, LinkResult]:
@@ -198,6 +207,12 @@ def link_stay(
     place_id = place.id
     candidates = client.search_text(f"{place.name}, {place.address}")
     match, reason = choose_match(place, candidates)
+    # The search answers in English. The name and address in the place's own
+    # language take a second request, made here, before the row is locked,
+    # and not at all when we already have this Google place.
+    native = None
+    if match is not None and not _have_google_place(session, match["id"]):
+        native = fetch_native_details(client, match["id"], match)
 
     # Someone else opening the trip may have linked or merged it while we asked.
     locked = session.get(Place, place_id, with_for_update=True, populate_existing=True)
@@ -219,5 +234,8 @@ def link_stay(
     # Fills what's empty (coordinates, category); our name and address stay as
     # the booking printed them.
     apply_google_place(locked, match)
+    if native is not None:
+        # Kept beside what the booking printed, in names / addresses.
+        apply_native_names(locked, *native)
     apply_area_from_google(session, locked, match)
     return locked, LinkResult(True, reason, match["id"], _name(match))

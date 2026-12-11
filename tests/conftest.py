@@ -82,6 +82,10 @@ class FakeGooglePlaces(GooglePlacesClient):
     def __init__(self) -> None:
         self.places: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
+        # Place Details in another language, by (place id, language), and the
+        # calls asking for one.
+        self.native: dict[tuple[str, str], dict[str, Any]] = {}
+        self.native_calls: list[tuple[str, str]] = []
         # What search_text returns for any query; tests set it per case.
         self.search_results: list[dict[str, Any]] = []
         self.searches: list[dict[str, Any]] = []
@@ -106,7 +110,20 @@ class FakeGooglePlaces(GooglePlacesClient):
         self.geocoded.append(query)
         return self.geocodes.get(query)
 
-    def fetch_place(self, place_id: str, *, session_token: str | None = None) -> dict[str, Any]:
+    def fetch_place(
+        self,
+        place_id: str,
+        *,
+        session_token: str | None = None,
+        language: str = "en",
+        field_mask: str | None = None,
+    ) -> dict[str, Any]:
+        if language != "en":
+            # The second, native-language call. `calls` stays the English ones.
+            self.native_calls.append((place_id, language))
+            if (place_id, language) not in self.native:
+                raise GooglePlaceNotFound(place_id)
+            return self.native[(place_id, language)]
         self.calls.append(place_id)
         self.session_tokens.append(session_token)
         if place_id not in self.places:

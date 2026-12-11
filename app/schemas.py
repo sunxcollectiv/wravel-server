@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from app import api_versions
 from app.models import (
     CreditEntryKind,
     EmailReceiptStatus,
@@ -32,6 +33,7 @@ from app.models import (
     TripItemVisibility,
     TripRole,
 )
+from app.services.place_languages import normalise as normalise_language
 from app.services.timekeeping import is_valid_timezone
 
 
@@ -394,6 +396,11 @@ class AreaPhotosRefreshResponse(BaseModel):
 # --- places (specific spots in our catalogue) ---
 
 
+# A language as we store it: a phone's code for it ("he"), not Google's older
+# one ("iw").
+LanguageCode = Annotated[str, AfterValidator(normalise_language)]
+
+
 class PlaceBase(BaseModel):
     category: str | None = Field(default=None, max_length=60)
     # Meaning depends on `category`: the IATA code for an "airport".
@@ -408,6 +415,10 @@ class PlaceBase(BaseModel):
 
 class PlaceUpdate(PlaceBase):
     name: str | None = Field(default=None, min_length=1, max_length=200)
+    # The language `name` / `address` are in (BCP-47, "ja"). Changing either
+    # without saying clears its language.
+    name_language: LanguageCode | None = Field(default=None, min_length=2, max_length=35)
+    address_language: LanguageCode | None = Field(default=None, min_length=2, max_length=35)
     area_id: uuid.UUID | None = None
     google_place_id: str | None = Field(default=None, min_length=1, max_length=255)
 
@@ -473,13 +484,25 @@ class CoverPhoto(ReadModel):
 
 
 class PlaceRead(ReadModel):
+    """`name` and `address` are in the place's own language when we know it
+    ("ホテル奏 新宿"); `name_language` / `address_language` say which (BCP-47,
+    null when unknown), and `names` / `addresses` hold every language we have,
+    by code, the native one included: {"en": "Hotel Kanade Shinjuku", "ja":
+    "ホテル奏 新宿"}. That is the contract from API version 2026-12-11
+    (api_versions.NATIVE_PLACE_NAMES). An app older than that gets the English
+    name and address in `name` and `address`, as it always did."""
+
     id: uuid.UUID
     name: str | None
+    name_language: str | None = None
+    names: dict[str, str] = {}
     category: str | None
     code: str | None
     notes: str | None
     photo_url: str | None
     address: str | None
+    address_language: str | None = None
+    addresses: dict[str, str] = {}
     latitude: float | None
     longitude: float | None
     timezone: str | None
@@ -492,6 +515,25 @@ class PlaceRead(ReadModel):
     google_fetched_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("names", "addresses", mode="before")
+    @classmethod
+    def _none_is_empty(cls, value: Any) -> Any:
+        return {} if value is None else value
+
+    @model_validator(mode="after")
+    def _english_for_older_apps(self) -> Self:
+        if api_versions.current() >= api_versions.NATIVE_PLACE_NAMES:
+            return self
+        # Only a name known to be in another language is swapped. One whose
+        # language we don't know (typed, or printed on a booking) is ours, and
+        # goes out as it is, to every app.
+        for field, known in (("name", self.names), ("address", self.addresses)):
+            english = known.get("en")
+            if english and getattr(self, f"{field}_language") not in (None, "en"):
+                setattr(self, field, english)
+                setattr(self, f"{field}_language", "en")
+        return self
 
 
 class PlacesRefreshRequest(BaseModel):
@@ -1002,6 +1044,8 @@ class TripItemRead(TimeSpanRead):
     title: str | None
     # What to show as its name: the title, else the place's name, else the kind
     # ("Activity"). On a redacted item, whose place is hidden, it skips the place.
+    # Always in English, for every app version: for the place's name in another
+    # language, use `title` and `place.names`.
     display_title: str
     notes: str | None
     # The provider's own reference (the hotel's, the airline's PNR).
