@@ -433,7 +433,8 @@ def read_itinerary(
     trip: ViewableTrip, user: CurrentUser, session: SessionDep, api_version: ApiVersion
 ) -> Itinerary:
     """Everyone's plans in one view, each item as the caller gets to see it:
-    private items only if they're on them, closed ones cut down unless they are.
+    private items only if they're on them or own them, closed ones cut down
+    to an outline unless they are.
     The shape of transit entries depends on the API version (see build_itinerary).
 
     Merged across the trip's group: every trip in it the caller is on, so any

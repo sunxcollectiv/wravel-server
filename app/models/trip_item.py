@@ -81,15 +81,15 @@ class TripItemRequirement(StrEnum):
 
 
 class TripItemVisibility(StrEnum):
-    """What people on the trip who aren't participants see of an item.
-    Participants always see all of it."""
+    """What people on the trip who aren't an item's own (its participants and
+    owners) see of it. Its own people always see all of it."""
 
     PRIVATE = "private"  # nothing: the item doesn't exist for them
     # Everything. Activities only: a stay or a booking is its people's own
     # arrangement, so lodging and transit are never open.
     OPEN = "open"
-    # That something is on, and when: its kind, title and times. Except
-    # transit, which shows in full to everyone (see item_visibility).
+    # An outline: its kind, title, times and who's on it, plus a stay's
+    # property and the areas a transit runs between (see item_visibility).
     CLOSED = "closed"
 
 

@@ -7,9 +7,9 @@ app.services.item_visibility):
 - private: its participants and owners only;
 - open: everyone on the trip;
 - closed: everyone, but people who aren't its participants or owners only see
-  its outline (title and times; for a stay also the property and who's
-  staying, for a transit who's travelling), so they're only told when
-  something in the outline changed, and the message mentions nothing else.
+  its outline (title, times and who's on it; for a stay also the property),
+  so they're only told when something in the outline changed, and the
+  message mentions nothing else.
 
 Never the person who made the change. Someone the edit makes a participant is
 told "added you" instead. Members without an account have no inbox.
@@ -48,7 +48,6 @@ _LABELS = {
     "participants": "participants",
     "details": "details",
 }
-
 
 
 def _seen_in_outline(item: TripItem) -> tuple[str, ...]:
