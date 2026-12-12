@@ -1636,7 +1636,8 @@ class AppStatus(BaseModel):
     latest_version: str | None
     # The oldest version still served, when older ones have been retired.
     minimum_version: str | None
-    # Why this version was retired. Only with update_required.
+    # Why this version is turned away: its block, or else the cutoff. Only
+    # with update_required.
     reason: str | None
     # The app's store page. None on iOS until the App Store id is configured;
     # the app knows its own page anyway.
@@ -1685,8 +1686,25 @@ class AppReleaseRead(ReadModel):
     version: str
     released: date
     changes: list[str]
+    # Set: this exact version is turned away, and this is why.
+    blocked_reason: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class AppReleaseBlock(BaseModel):
+    # Why this version is turned away, as people should read it.
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class AppReleaseImpact(BaseModel):
+    """Who blocking a release turns away, judged from registered push
+    devices: only those are known, so it's a lower bound."""
+
+    platform: AppPlatform
+    version: str
+    devices_turned_away: int
+    devices_total: int
 
 
 class AppCutoffSet(BaseModel):

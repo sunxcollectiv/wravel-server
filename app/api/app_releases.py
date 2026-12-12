@@ -16,7 +16,9 @@ from app.schemas import (
     AppCutoffRead,
     AppCutoffSet,
     AppPlatformReleases,
+    AppReleaseBlock,
     AppReleaseCreate,
+    AppReleaseImpact,
     AppReleaseRead,
     AppReleaseUpdate,
 )
@@ -44,6 +46,14 @@ def _release(session: SessionDep, release_id: uuid.UUID) -> AppRelease:
 def _listed(session: SessionDep, platform: AppPlatform, version: str) -> AppRelease | None:
     return session.scalar(
         select(AppRelease).where(AppRelease.platform == platform, AppRelease.version == version)
+    )
+
+
+def _newest_first(session: SessionDep, platform: AppPlatform) -> list[AppRelease]:
+    return sorted(
+        session.scalars(select(AppRelease).where(AppRelease.platform == platform)),
+        key=lambda r: app_releases.parse_version(r.version),
+        reverse=True,
     )
 
 
@@ -129,8 +139,9 @@ def update_app_release(
 )
 def delete_app_release(release_id: uuid.UUID, session: SessionDep) -> None:
     """Take a release off the list, e.g. one added by mistake or pulled from
-    the store. 409 while it is its platform's cutoff: people turned away need
-    a version to update to. Move or remove the cutoff first."""
+    the store. 409 while it is its platform's cutoff, or when it is the
+    newest and the one before it is blocked: people turned away need a
+    version to update to."""
     release = _release(session, release_id)
     cutoff = session.get(AppCutoff, release.platform)
     if cutoff is not None and cutoff.minimum_version == release.version:
@@ -138,9 +149,79 @@ def delete_app_release(release_id: uuid.UUID, session: SessionDep) -> None:
             status.HTTP_409_CONFLICT,
             f"{release.platform} {release.version} is the cutoff; move or remove it first",
         )
+    newest = _newest_first(session, release.platform)
+    if newest[0] is release and len(newest) > 1 and newest[1].blocked_reason is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"{newest[1].version} is blocked and would become the newest release, "
+            "leaving its users nothing to update to; unblock it first",
+        )
     session.delete(release)
     session.commit()
     app_releases.invalidate()
+
+
+@router.get(
+    "/app-releases/{release_id}/impact",
+    response_model=AppReleaseImpact,
+    summary="[admin] Preview blocking app release",
+)
+def preview_app_release_block(release_id: uuid.UUID, session: SessionDep) -> AppReleaseImpact:
+    """How many registered devices run this exact version, and so would be
+    turned away by blocking it. Only devices registered for push are known,
+    so it's a lower bound."""
+    release = _release(session, release_id)
+    on, total = app_releases.devices_on(session, release.platform, release.version)
+    return AppReleaseImpact(
+        platform=release.platform,
+        version=release.version,
+        devices_turned_away=on,
+        devices_total=total,
+    )
+
+
+@router.put(
+    "/app-releases/{release_id}/block",
+    response_model=AppReleaseRead,
+    summary="[admin] Block app release",
+)
+def block_app_release(
+    release_id: uuid.UUID, payload: AppReleaseBlock, session: SessionDep
+) -> AppRelease:
+    """Turn away this exact version, whatever the cutoff: for a release
+    found to be broken, when the ones before it are fine. From their next
+    call (within a minute on every server), apps on it get 426 with this
+    reason. "1.3" blocks 1.3 only, not a 1.3.1 fix. The newest release can't
+    be blocked (422): add the fixed version first, so there's one to update
+    to. Setting it again changes the reason. Check
+    GET /admin/app-releases/{release_id}/impact first."""
+    release = _release(session, release_id)
+    if _newest_first(session, release.platform)[0] is release:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{release.platform} {release.version} is the newest release: "
+            "add the version that fixes it first, so people have one to update to",
+        )
+    release.blocked_reason = payload.reason
+    session.commit()
+    app_releases.invalidate()
+    session.refresh(release)
+    return release
+
+
+@router.delete(
+    "/app-releases/{release_id}/block",
+    response_model=AppReleaseRead,
+    summary="[admin] Unblock app release",
+)
+def unblock_app_release(release_id: uuid.UUID, session: SessionDep) -> AppRelease:
+    """Serve this version again, unless the cutoff still turns it away."""
+    release = _release(session, release_id)
+    release.blocked_reason = None
+    session.commit()
+    app_releases.invalidate()
+    session.refresh(release)
+    return release
 
 
 @router.get(

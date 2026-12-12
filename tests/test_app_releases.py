@@ -279,3 +279,78 @@ def test_other_servers_pick_up_changes_within_a_minute(client, session, admin, m
     clock = [app_releases.time.monotonic() + app_releases.CACHE_SECONDS + 1]
     monkeypatch.setattr(app_releases.time, "monotonic", lambda: clock[0])
     assert client.get("/app/status", headers=app(IOS, "1.1")).json()["status"] == "update_required"
+
+
+def _ids(client, admin, platform="ios"):
+    listed = {p["platform"]: p for p in client.get("/admin/app-releases", headers=admin).json()}
+    return {r["version"]: r["id"] for r in listed[platform]["releases"]}
+
+
+def block(client, admin, release_id, reason="1.3 can lose edits.", expect=200):
+    response = client.put(
+        f"/admin/app-releases/{release_id}/block", headers=admin, json={"reason": reason}
+    )
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def test_a_blocked_version_alone_is_turned_away(client, admin, make_user, releases):
+    sun = make_user("sun")
+    add_release(client, admin, "ios", "1.3", "2027-04-01", "Offline maps.")
+    add_release(client, admin, "ios", "1.4", "2027-04-08", "Edits are kept again.")
+    ids = _ids(client, admin)
+    blocked = block(client, admin, ids["1.3"])
+    assert blocked["blocked_reason"] == "1.3 can lose edits."
+
+    def calls(version):
+        return client.get("/trips", headers={**sun, **app(IOS, version)}).status_code
+
+    assert calls("1.3") == 426
+    assert calls("1.3.0") == 426
+    # The versions around it are served: before it, a fix of it, after it.
+    assert calls("1.2") == 200
+    assert calls("1.3.1") == 200
+    assert calls("1.4") == 200
+    upgrade = client.get("/trips", headers={**sun, **app(IOS, "1.3")}).json()["upgrade"]
+    assert upgrade["reason"] == "1.3 can lose edits."
+    assert upgrade["minimum_version"] == "1.1"  # the cutoff is unchanged
+    assert [r["version"] for r in upgrade["releases"]] == ["1.4"]
+    # Below the cutoff, the cutoff's reason still applies.
+    below = client.get("/app/status", headers=app(IOS, "1.0")).json()
+    assert below["reason"] == "Older versions can't show connecting flights."
+
+    unblocked = client.delete(f"/admin/app-releases/{ids['1.3']}/block", headers=admin)
+    assert unblocked.status_code == 200 and unblocked.json()["blocked_reason"] is None
+    assert calls("1.3") == 200
+
+
+def test_the_newest_release_cannot_be_blocked(client, admin, releases):
+    ids = _ids(client, admin)
+    response = client.put(
+        f"/admin/app-releases/{ids['1.2']}/block", headers=admin, json={"reason": "Broken."}
+    )
+    assert response.status_code == 422
+    assert "newest" in response.json()["detail"]
+    # Once the fix is out, it can.
+    add_release(client, admin, "ios", "1.3", "2027-04-01", "Fixed.")
+    block(client, admin, ids["1.2"], "Broken.")
+    # And the fix can't then be deleted, leaving 1.2 newest and blocked.
+    fix = _ids(client, admin)["1.3"]
+    assert client.delete(f"/admin/app-releases/{fix}", headers=admin).status_code == 409
+    client.delete(f"/admin/app-releases/{ids['1.2']}/block", headers=admin)
+    assert client.delete(f"/admin/app-releases/{fix}", headers=admin).status_code == 204
+    empty = client.put(f"/admin/app-releases/{ids['1.1']}/block", headers=admin, json={"reason": ""})
+    assert empty.status_code == 422
+
+
+def test_block_impact_counts_devices_on_that_version(client, session, admin, make_user, releases):
+    sun = make_user("sun")
+    user_id = client.get("/users/me", headers=sun).json()["id"]
+    for i, version in enumerate(("1.1", "1.1.0", "1.1.2", "1.2", None)):
+        session.add(PushDevice(user_id=user_id, platform=PushPlatform.IOS, token=f"ios-{i}", app_version=version))
+    session.commit()
+    response = client.get(f"/admin/app-releases/{_ids(client, admin)['1.1']}/impact", headers=admin)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "platform": "ios", "version": "1.1", "devices_turned_away": 2, "devices_total": 5,
+    }

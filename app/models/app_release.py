@@ -32,6 +32,11 @@ class AppRelease(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     released: Mapped[date] = mapped_column(Date)
     # What changed, one line each.
     changes: Mapped[list[str]] = mapped_column(JSONB)
+    # Set: this exact version is turned away, whatever the cutoff, and this is
+    # why, as people should read it. For a release found to be broken, when
+    # the versions before it are fine. Never the platform's newest release,
+    # so there's always a version to update to.
+    blocked_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class AppCutoff(TimestampMixin, Base):

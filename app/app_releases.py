@@ -12,7 +12,10 @@ never turned away.
 The store versions and what changed in each are `app_releases` rows; the
 oldest version each platform still serves, and why, is its `app_cutoffs` row.
 Both are kept from the admin console (/admin/app-releases, /admin/app-cutoffs).
-An app older than its cutoff gets 426 on every call (`require_supported_app`
+A single release can also be blocked, with its own reason (a version found to
+be broken, when the ones before it are fine); the platform's newest release
+never is. An app older than its cutoff, or on a blocked version, gets 426 on
+every call (`require_supported_app`
 in app/api/deps.py), with what it missed: the changes of every release after
 its own, newest first. The app shows that, offers the store, and lets the
 person dismiss it and carry on with what's already on the phone, offline.
@@ -30,6 +33,7 @@ after the cutoff is set.
 
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
@@ -85,6 +89,7 @@ class Release:
     version: str
     released: date
     changes: tuple[str, ...]
+    blocked_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -118,7 +123,7 @@ def snapshot(session: Session) -> Snapshot:
         return _cache[1]
     releases: dict[AppPlatform, list[Release]] = {p: [] for p in AppPlatform}
     for row in session.scalars(select(AppRelease)):
-        releases[row.platform].append(Release(row.version, row.released, tuple(row.changes)))
+        releases[row.platform].append(Release(row.version, row.released, tuple(row.changes), row.blocked_reason))
     cutoffs = {
         row.platform: Cutoff(row.minimum_version, row.reason)
         for row in session.scalars(select(AppCutoff))
@@ -153,13 +158,25 @@ def status_for(session: Session, platform: AppPlatform, version: str) -> AppStat
     cutoff = taken.cutoffs.get(platform)
     missed = [r for r in reversed(releases) if parse_version(r.version) > mine]
     retired = cutoff is not None and mine < parse_version(cutoff.minimum_version)
+    blocked = next(
+        (r.blocked_reason for r in releases if parse_version(r.version) == mine), None
+    )
+    if blocked is not None:
+        reason = blocked
+    elif retired:
+        reason = cutoff.reason if cutoff else None
+    else:
+        reason = None
     return AppStatus(
-        status="update_required" if retired else "update_available" if missed else "current",
+        status=(
+            "update_required" if reason is not None
+            else "update_available" if missed else "current"
+        ),
         platform=platform,
         version=version,
         latest_version=releases[-1].version if releases else None,
         minimum_version=cutoff.minimum_version if cutoff else None,
-        reason=cutoff.reason if cutoff and retired else None,
+        reason=reason,
         store_url=store_url(platform),
         releases=[
             AppReleaseNotes(version=r.version, released=r.released, changes=list(r.changes))
@@ -168,12 +185,13 @@ def status_for(session: Session, platform: AppPlatform, version: str) -> AppStat
     )
 
 
-def devices_below(session: Session, platform: AppPlatform, minimum_version: str) -> tuple[int, int]:
-    """How many of the platform's registered push devices run a version older
-    than `minimum_version`, out of how many. Devices that never said their
+def count_devices(
+    session: Session, platform: AppPlatform, turned_away: Callable[[tuple[int, ...]], bool]
+) -> tuple[int, int]:
+    """How many of the platform's registered push devices run a version that
+    `turned_away` picks, out of how many. Devices that never said their
     version count as 1.0, as their calls do. Only devices that registered for
     push are known, so it's a lower bound on who'd be turned away."""
-    minimum = parse_version(minimum_version)
     counts = Counter[str | None]()
     for app_version, count in session.execute(
         select(PushDevice.app_version, func.count())
@@ -181,12 +199,24 @@ def devices_below(session: Session, platform: AppPlatform, minimum_version: str)
         .group_by(PushDevice.app_version)
     ):
         counts[app_version] += count
-    below = 0
+    hit = 0
     for app_version, count in counts.items():
         try:
             mine = parse_version(app_version or UNVERSIONED)
         except ValueError:
             continue  # not a version we'd understand from its calls either
-        if mine < minimum:
-            below += count
-    return below, sum(counts.values())
+        if turned_away(mine):
+            hit += count
+    return hit, sum(counts.values())
+
+
+def devices_below(session: Session, platform: AppPlatform, minimum_version: str) -> tuple[int, int]:
+    """Devices a cutoff at `minimum_version` turns away (count_devices)."""
+    minimum = parse_version(minimum_version)
+    return count_devices(session, platform, lambda mine: mine < minimum)
+
+
+def devices_on(session: Session, platform: AppPlatform, version: str) -> tuple[int, int]:
+    """Devices blocking `version` turns away (count_devices)."""
+    exact = parse_version(version)
+    return count_devices(session, platform, lambda mine: mine == exact)
