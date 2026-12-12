@@ -270,6 +270,17 @@ def trip_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def app_release_cache() -> Iterator[None]:
+    """Every test reads app releases and cutoffs fresh: a copy kept from an
+    earlier test would outlive its rolled-back rows."""
+    from app import app_releases
+
+    app_releases.invalidate()
+    yield
+    app_releases.invalidate()
+
+
+@pytest.fixture(autouse=True)
 def pushes(monkeypatch: pytest.MonkeyPatch) -> PushRecorder:
     """Every test: no real pushes, even with APNs keys in .env."""
     recorder = PushRecorder()

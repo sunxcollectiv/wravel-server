@@ -1,4 +1,5 @@
 from app.models.access_token import AccessToken
+from app.models.app_release import AppCutoff, AppPlatform, AppRelease
 from app.models.area import Area
 from app.models.area_photo import AreaPhoto
 from app.models.credit_entry import CreditEntry, CreditEntryKind
@@ -37,6 +38,9 @@ from app.models.user import User
 
 __all__ = [
     "AccessToken",
+    "AppCutoff",
+    "AppPlatform",
+    "AppRelease",
     "Announcement",
     "Area",
     "AreaPhoto",

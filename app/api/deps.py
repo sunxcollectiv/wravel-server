@@ -2,14 +2,15 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import api_versions
+from app import api_versions, app_releases
 from app.db import get_session
-from app.models import AccessToken, ServiceToken, Trip, TripMember, TripRole, User
+from app.models import AccessToken, AppPlatform, ServiceToken, Trip, TripMember, TripRole, User
+from app.schemas import AppStatus
 from app.security import hash_token
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -89,6 +90,79 @@ async def bind_api_version(version: ApiVersion) -> None:
     response serialization then inherit. A sync dependency would set it in a
     worker thread's copy, and lose it."""
     api_versions.set_current(version)
+
+
+def get_app_status(
+    session: SessionDep,
+    # Named apart from any route's own parameters: this runs on every route,
+    # and a route's {platform} would otherwise be taken for this header.
+    app_platform: Annotated[AppPlatform | None, Header(alias="X-Wravel-Platform")] = None,
+    app_version: Annotated[str | None, Header(alias="X-Wravel-App-Version", max_length=40)] = None,
+    user_agent: Annotated[str | None, Header()] = None,
+) -> AppStatus | None:
+    """Where the calling app stands against its store releases, from
+    `X-Wravel-Platform` and `X-Wravel-App-Version` (see app.app_releases).
+    An app that sends no version is taken to be 1.0, and one that names no
+    platform is recognised by its User-Agent. None when the caller is neither:
+    not an app."""
+    if app_platform is None:
+        app_platform = app_releases.platform_of(user_agent)
+    if app_platform is None:
+        if app_version is None:
+            return None
+        # It claims to be an app, and nothing says which. A mistake in the
+        # app, refused so it's caught while building it.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "X-Wravel-App-Version needs X-Wravel-Platform",
+        )
+    try:
+        return app_releases.status_for(
+            session, app_platform, app_version or app_releases.UNVERSIONED
+        )
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "X-Wravel-App-Version must be numbers separated by dots, like 1.4",
+        ) from None
+
+
+CallingAppStatus = Annotated[AppStatus | None, Depends(get_app_status)]
+
+# Answered for every app, retired or not: how an app finds out where it stands.
+APP_STATUS_PATH = "/app/status"
+
+# Never version-checked: how an app finds out where it stands, and what lets
+# reset links open the app (app/api/app_links.py). The link files are fetched
+# by the phone itself (iOS in developer mode, Android verifying App Links)
+# with the same networking stack as the app, so they'd be taken for a retired
+# app; the reset page is for browsers. None of them read or change anything.
+# Listed by path, not by router, so a route added beside them is checked.
+UNCHECKED_PATHS = frozenset({
+    APP_STATUS_PATH,
+    "/.well-known/apple-app-site-association",
+    "/.well-known/assetlinks.json",
+    "/reset-password",
+})
+
+
+class UpgradeRequired(Exception):
+    """The calling app's version is no longer served. Answered as 426 with
+    the app's status (app/main.py)."""
+
+    def __init__(self, app_status: AppStatus) -> None:
+        self.app_status = app_status
+
+
+def require_supported_app(request: Request, app_status: CallingAppStatus) -> None:
+    """Turns away apps older than their platform's cutoff, or on a blocked
+    version. On every route (see app/main.py) but UNCHECKED_PATHS."""
+    if (
+        app_status is not None
+        and app_status.status == "update_required"
+        and request.url.path not in UNCHECKED_PATHS
+    ):
+        raise UpgradeRequired(app_status)
 
 
 def get_admin_principal(
