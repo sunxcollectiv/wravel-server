@@ -1,4 +1,5 @@
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.responses import JSONResponse
 
 from app.api import (
     app_links,
@@ -16,7 +17,15 @@ from app.api import (
     users,
     webhooks,
 )
-from app.api.deps import bind_api_version, get_admin_principal
+from app.api.deps import (
+    APP_STATUS_PATH,
+    CallingAppStatus,
+    UpgradeRequired,
+    bind_api_version,
+    get_admin_principal,
+    require_supported_app,
+)
+from app.schemas import AppStatus
 
 DESCRIPTION = """
 Backend for Wravel, a collaborative trip-itinerary app.
@@ -51,6 +60,7 @@ TAGS_METADATA = [
     {"name": "admin/notifications", "description": "[admin] Send a notification to specific people by id or email."},
     {"name": "admin/credits", "description": "[admin] Grant credits to a person and read their ledger."},
     {"name": "admin/announcements", "description": "[admin] Broadcast messages that fan out into every user's inbox."},
+    {"name": "admin/app-releases", "description": "[admin] The app's store releases and their notes, and per platform the oldest version still served."},
     {"name": "admin/areas", "description": "[admin] Curate the area taxonomy — create, edit, delete."},
     {"name": "admin/places", "description": "[admin] Manage the shared place catalogue — browse, edit, force a Google refresh."},
     {"name": "admin/received-mail", "description": "[admin] Inbound travel-confirmation mail pipeline (dev tooling): retrieve → extract → import."},
@@ -62,8 +72,22 @@ app = FastAPI(
     version="0.1.0",
     description=DESCRIPTION,
     openapi_tags=TAGS_METADATA,
-    dependencies=[Depends(bind_api_version)],
+    dependencies=[Depends(require_supported_app), Depends(bind_api_version)],
 )
+
+
+@app.exception_handler(UpgradeRequired)
+async def upgrade_required(request: Request, exc: UpgradeRequired) -> JSONResponse:
+    """What a retired app gets from every call. `detail` is there for an app
+    that shows it as any other error; one that knows better reads `upgrade`,
+    shows what it missed, and lets the person carry on offline."""
+    return JSONResponse(
+        {
+            "detail": "This version of Wravel is no longer supported. Update the app to continue.",
+            "upgrade": exc.app_status.model_dump(mode="json"),
+        },
+        status_code=status.HTTP_426_UPGRADE_REQUIRED,
+    )
 
 app.include_router(auth.router)
 app.include_router(app_links.router)  # links that open the apps
@@ -84,6 +108,16 @@ app.include_router(webhooks.router)  # signature-checked, no bearer token
 # non-admin by construction. It accepts an admin user's token or a service
 # (M2M) token.
 app.include_router(admin.router, dependencies=[Depends(get_admin_principal)])
+
+
+@app.get(APP_STATUS_PATH, tags=["meta"], response_model=AppStatus | None)
+def app_status(calling_app: CallingAppStatus) -> AppStatus | None:
+    """Where the calling app stands against its store releases, from its
+    `X-Wravel-Platform` and `X-Wravel-App-Version` headers: current, behind
+    (with what it's missing), or no longer served. No sign-in needed, and
+    never refused, so an app can ask at launch. An app that sends no version
+    is taken to be 1.0. `null` for a caller that isn't an app."""
+    return calling_app
 
 
 @app.get("/health", tags=["meta"])

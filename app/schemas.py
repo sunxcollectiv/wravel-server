@@ -15,10 +15,12 @@ from pydantic import (
     field_serializer,
     field_validator,
     model_validator,
+    StringConstraints,
 )
 
 from app import api_versions
 from app.models import (
+    AppPlatform,
     CreditEntryKind,
     EmailReceiptStatus,
     LodgingType,
@@ -1609,3 +1611,116 @@ class MemberRemovalPreview(BaseModel):
     private_deleted_count: int
     # Items that would stay and pass to a new owner.
     reassigned_count: int
+
+
+# --- app releases ---
+
+
+class AppReleaseNotes(BaseModel):
+    version: str
+    released: date
+    # What changed in it, one line each, written for people.
+    changes: list[str]
+
+
+class AppStatus(BaseModel):
+    """Where the calling app stands against the store (app/app_releases.py)."""
+
+    # current: nothing newer. update_available: there is a newer release, and
+    # this one still works. update_required: this version is no longer served;
+    # every other call answers 426 with this same body under `upgrade`.
+    status: Literal["current", "update_available", "update_required"]
+    platform: Literal["ios", "android"]
+    # The version the app said it is.
+    version: str
+    latest_version: str | None
+    # The oldest version still served, when older ones have been retired.
+    minimum_version: str | None
+    # Why this version was retired. Only with update_required.
+    reason: str | None
+    # The app's store page. None on iOS until the App Store id is configured;
+    # the app knows its own page anyway.
+    store_url: str | None
+    # Every release after the app's own, newest first.
+    releases: list[AppReleaseNotes]
+
+
+def _app_version(value: str) -> str:
+    from app.app_releases import canonical_version
+
+    try:
+        return canonical_version(value)
+    except ValueError:
+        raise ValueError("must be numbers separated by dots, like 1.4") from None
+
+
+# Stored the one way ("1.4.0" is "1.4"), so each version is listed once.
+AppVersion = Annotated[str, Field(min_length=1, max_length=20), AfterValidator(_app_version)]
+ChangeLine = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
+class AppReleaseCreate(BaseModel):
+    """A store version people can now get. Add it once the store serves it,
+    not when it's submitted."""
+
+    platform: AppPlatform
+    version: AppVersion
+    # The day the store started serving it.
+    released: date
+    # What changed, one line each, as people should read it.
+    changes: list[ChangeLine] = Field(min_length=1, max_length=30)
+
+
+class AppReleaseUpdate(BaseModel):
+    """Fixing a release's date or its notes. Its platform and version stay:
+    delete it and add the right one instead."""
+
+    released: date | None = None
+    changes: list[ChangeLine] | None = Field(default=None, min_length=1, max_length=30)
+
+
+class AppReleaseRead(ReadModel):
+    id: uuid.UUID
+    platform: AppPlatform
+    version: str
+    released: date
+    changes: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+
+class AppCutoffSet(BaseModel):
+    # The oldest version still served: a listed release of the platform.
+    minimum_version: AppVersion
+    # Why older versions aren't served, as people should read it.
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class AppCutoffRead(ReadModel):
+    platform: AppPlatform
+    minimum_version: str
+    reason: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class AppCutoffImpact(BaseModel):
+    """Who a cutoff turns away, judged from registered push devices: only
+    those are known, so it's a lower bound. Devices that never said their
+    version count as 1.0."""
+
+    platform: AppPlatform
+    minimum_version: str
+    devices_turned_away: int
+    devices_total: int
+
+
+class AppPlatformReleases(BaseModel):
+    platform: AppPlatform
+    # Newest first.
+    releases: list[AppReleaseRead]
+    # None: every version is served.
+    cutoff: AppCutoffRead | None
+    # Who the cutoff turns away now. None without one.
+    impact: AppCutoffImpact | None
+    store_url: str | None

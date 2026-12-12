@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
-from app.api import announcements, areas, places, received_images, received_mail
+from app.api import announcements, app_releases, areas, places, received_images, received_mail
 from app.api.credits import DEFAULT_PAGE, PageCursor, PageLimit, read_statement
 from app.api.deps import Now, SessionDep
 from app.api.users import delete_account
@@ -308,6 +308,7 @@ def read_user_credits(
 # Fully-admin resource routers, mounted under /admin/* (they keep their own
 # prefixes and tags). The admin gate is applied where this router is included.
 router.include_router(announcements.router)
+router.include_router(app_releases.router)
 router.include_router(received_mail.router)
 router.include_router(received_images.admin_router)
 router.include_router(areas.admin_router)
