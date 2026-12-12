@@ -82,6 +82,21 @@ def test_a_retired_app_is_refused_everywhere_with_what_it_missed(client, make_us
     assert client.get("/trips", headers={**sun, **app(IOS, "0.9")}).status_code == 426
 
 
+def test_app_links_are_served_to_a_retired_app(client, releases):
+    """The phone fetches the link files itself, with the app's networking
+    stack, so they're never version-checked; neither is the reset page."""
+    from app.api.app_links import APP_PATHS
+    from app.api.deps import UNCHECKED_PATHS
+
+    swcd = {"User-Agent": "swcd (unknown version) CFNetwork/1568.200.51 Darwin/24.1.0"}
+    for path in UNCHECKED_PATHS:
+        response = client.get(path, headers=swcd)
+        assert response.status_code == 200, path
+    assert set(APP_PATHS) <= UNCHECKED_PATHS  # every page the app links open
+    # Anything else from it is turned away.
+    assert client.get("/health", headers=swcd).status_code == 426
+
+
 def test_versions_from_the_cutoff_on_are_served(client, make_user, releases):
     sun = make_user("sun")
     for version in ("1.1", "1.1.0", "1.1.5", "1.2", "2.0", "1.10"):
@@ -116,8 +131,17 @@ def test_an_app_that_sends_no_version_is_1_0(client, make_user, releases):
     # What the app says outranks what its library says.
     current = client.get("/trips", headers={**sun, **ios, **app(IOS, "1.2")})
     assert current.status_code == 200
-    # A browser or a script is not an app.
-    for agent in ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15", "curl/8.7.1"):
+    # Android's own HTTP client is the app too.
+    dalvik = {"User-Agent": "Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/AP2A.240805.005)"}
+    assert client.get("/app/status", headers=dalvik).json()["platform"] == "android"
+    # A browser, a web view or a script is not an app, even on a phone.
+    for agent in (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+        "curl/8.7.1",
+    ):
         assert client.get("/trips", headers={**sun, "User-Agent": agent}).status_code == 200
         assert client.get("/app/status", headers={"User-Agent": agent}).json() is None
 

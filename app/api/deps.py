@@ -132,6 +132,19 @@ CallingAppStatus = Annotated[AppStatus | None, Depends(get_app_status)]
 # Answered for every app, retired or not: how an app finds out where it stands.
 APP_STATUS_PATH = "/app/status"
 
+# Never version-checked: how an app finds out where it stands, and what lets
+# reset links open the app (app/api/app_links.py). The link files are fetched
+# by the phone itself (iOS in developer mode, Android verifying App Links)
+# with the same networking stack as the app, so they'd be taken for a retired
+# app; the reset page is for browsers. None of them read or change anything.
+# Listed by path, not by router, so a route added beside them is checked.
+UNCHECKED_PATHS = frozenset({
+    APP_STATUS_PATH,
+    "/.well-known/apple-app-site-association",
+    "/.well-known/assetlinks.json",
+    "/reset-password",
+})
+
 
 class UpgradeRequired(Exception):
     """The calling app's version is no longer served. Answered as 426 with
@@ -142,12 +155,12 @@ class UpgradeRequired(Exception):
 
 
 def require_supported_app(request: Request, app_status: CallingAppStatus) -> None:
-    """Turns away apps older than their platform's cutoff. On every route
-    (see app/main.py) but the one that tells an app where it stands."""
+    """Turns away apps older than their platform's cutoff, or on a blocked
+    version. On every route (see app/main.py) but UNCHECKED_PATHS."""
     if (
         app_status is not None
         and app_status.status == "update_required"
-        and request.url.path != APP_STATUS_PATH
+        and request.url.path not in UNCHECKED_PATHS
     ):
         raise UpgradeRequired(app_status)
 

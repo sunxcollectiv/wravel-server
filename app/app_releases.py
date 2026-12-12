@@ -53,11 +53,16 @@ CACHE_SECONDS = 60.0
 def platform_of(user_agent: str | None) -> AppPlatform | None:
     """The platform of an app that doesn't name it, from the User-Agent its
     networking library sends unasked: URLSession's "wravel/1 CFNetwork/...
-    Darwin/...", OkHttp's "okhttp/5.1.0". None for anything else."""
-    agent = (user_agent or "").lower()
-    if "cfnetwork" in agent or "darwin" in agent:
+    Darwin/...", OkHttp's "okhttp/5.1.0", or Android's own HTTP client's
+    "Dalvik/2.1.0 (Linux; U; Android 14; ...)". None for anything else, and
+    for every browser and web view: their User-Agents start with "Mozilla/"
+    and name the system too ("Linux; Android 14"), and they aren't the app."""
+    agent = (user_agent or "").strip().lower()
+    if agent.startswith("mozilla/"):
+        return None
+    if "cfnetwork" in agent:
         return AppPlatform.IOS
-    if "okhttp" in agent or "android" in agent or "dalvik" in agent:
+    if agent.startswith("okhttp/") or agent.startswith("dalvik/"):
         return AppPlatform.ANDROID
     return None
 
