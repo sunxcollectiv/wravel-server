@@ -32,12 +32,12 @@ after the cutoff is set.
 """
 
 import time
-from collections import Counter
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -185,38 +185,50 @@ def status_for(session: Session, platform: AppPlatform, version: str) -> AppStat
     )
 
 
-def count_devices(
-    session: Session, platform: AppPlatform, turned_away: Callable[[tuple[int, ...]], bool]
+# How recently someone must have opened the app to count in an impact.
+RECENT_DAYS = 30
+
+
+def count_people(
+    session: Session,
+    platform: AppPlatform,
+    now: datetime,
+    turned_away: Callable[[tuple[int, ...]], bool],
 ) -> tuple[int, int]:
-    """How many of the platform's registered push devices run a version that
-    `turned_away` picks, out of how many. Devices that never said their
-    version count as 1.0, as their calls do. Only devices that registered for
-    push are known, so it's a lower bound on who'd be turned away."""
-    counts = Counter[str | None]()
-    for app_version, count in session.execute(
-        select(PushDevice.app_version, func.count())
-        .where(PushDevice.platform == PushPlatform(platform.value))
-        .group_by(PushDevice.app_version)
+    """How many people `turned_away` picks, out of how many, judged from the
+    platform's push devices seen in the last RECENT_DAYS. Each person counts
+    once, by the newest version among their devices: a reinstall or a new
+    simulator registers a new device and the old row stays, so rows
+    overcount phones. Devices that never said their version count as 1.0, as
+    their calls do. Only people who allow notifications register a device,
+    so it's a lower bound."""
+    newest: dict[uuid.UUID, tuple[int, ...]] = {}
+    for user_id, app_version in session.execute(
+        select(PushDevice.user_id, PushDevice.app_version).where(
+            PushDevice.platform == PushPlatform(platform.value),
+            PushDevice.last_seen_at >= now - timedelta(days=RECENT_DAYS),
+        )
     ):
-        counts[app_version] += count
-    hit = 0
-    for app_version, count in counts.items():
         try:
-            mine = parse_version(app_version or UNVERSIONED)
+            version = parse_version(app_version or UNVERSIONED)
         except ValueError:
             continue  # not a version we'd understand from its calls either
-        if turned_away(mine):
-            hit += count
-    return hit, sum(counts.values())
+        if user_id not in newest or version > newest[user_id]:
+            newest[user_id] = version
+    return sum(1 for v in newest.values() if turned_away(v)), len(newest)
 
 
-def devices_below(session: Session, platform: AppPlatform, minimum_version: str) -> tuple[int, int]:
-    """Devices a cutoff at `minimum_version` turns away (count_devices)."""
+def people_below(
+    session: Session, platform: AppPlatform, minimum_version: str, now: datetime
+) -> tuple[int, int]:
+    """People a cutoff at `minimum_version` turns away (count_people)."""
     minimum = parse_version(minimum_version)
-    return count_devices(session, platform, lambda mine: mine < minimum)
+    return count_people(session, platform, now, lambda mine: mine < minimum)
 
 
-def devices_on(session: Session, platform: AppPlatform, version: str) -> tuple[int, int]:
-    """Devices blocking `version` turns away (count_devices)."""
+def people_on(
+    session: Session, platform: AppPlatform, version: str, now: datetime
+) -> tuple[int, int]:
+    """People blocking `version` turns away (count_people)."""
     exact = parse_version(version)
-    return count_devices(session, platform, lambda mine: mine == exact)
+    return count_people(session, platform, now, lambda mine: mine == exact)

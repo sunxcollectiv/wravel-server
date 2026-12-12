@@ -1698,13 +1698,15 @@ class AppReleaseBlock(BaseModel):
 
 
 class AppReleaseImpact(BaseModel):
-    """Who blocking a release turns away, judged from registered push
-    devices: only those are known, so it's a lower bound."""
+    """Who blocking a release turns away: people who opened the app in the
+    last 30 days, each by the newest version among their devices. Judged from
+    push registrations, so only people who allow notifications are known:
+    a lower bound."""
 
     platform: AppPlatform
     version: str
-    devices_turned_away: int
-    devices_total: int
+    people_turned_away: int
+    people_total: int
 
 
 class AppCutoffSet(BaseModel):
@@ -1723,14 +1725,15 @@ class AppCutoffRead(ReadModel):
 
 
 class AppCutoffImpact(BaseModel):
-    """Who a cutoff turns away, judged from registered push devices: only
-    those are known, so it's a lower bound. Devices that never said their
-    version count as 1.0."""
+    """Who a cutoff turns away: people who opened the app in the last 30
+    days, each by the newest version among their devices. Judged from push
+    registrations, so only people who allow notifications are known: a lower
+    bound. Devices that never said their version count as 1.0."""
 
     platform: AppPlatform
     minimum_version: str
-    devices_turned_away: int
-    devices_total: int
+    people_turned_away: int
+    people_total: int
 
 
 class AppPlatformReleases(BaseModel):

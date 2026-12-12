@@ -1,3 +1,6 @@
+import uuid
+from datetime import timedelta
+
 import pytest
 
 from app import app_releases
@@ -174,7 +177,7 @@ def test_admin_lists_releases_newest_first_with_the_cutoff(client, admin, make_u
     assert ios["releases"][1]["changes"] == ["Every leg's departure.", "Local names."]
     assert ios["cutoff"]["minimum_version"] == "1.1"
     assert ios["impact"] == {
-        "platform": "ios", "minimum_version": "1.1", "devices_turned_away": 0, "devices_total": 0,
+        "platform": "ios", "minimum_version": "1.1", "people_turned_away": 0, "people_total": 0,
     }
     assert listed["android"]["cutoff"] is None and listed["android"]["impact"] is None
 
@@ -242,29 +245,43 @@ def test_the_cutoff_release_cannot_be_deleted(client, admin, releases):
     assert (status["status"], status["latest_version"]) == ("current", "1.1")
 
 
-def test_impact_counts_registered_devices_a_cutoff_would_turn_away(client, session, admin, make_user, releases):
-    sun = make_user("sun")
-    user_id = client.get("/users/me", headers=sun).json()["id"]
-    for i, version in enumerate(("1.0", "1.0.5", None, "1.1", "1.2", "garbage")):
-        session.add(PushDevice(user_id=user_id, platform=PushPlatform.IOS, token=f"ios-{i}", app_version=version))
-    session.add(PushDevice(user_id=user_id, platform=PushPlatform.ANDROID, token="a", app_version="1.0"))
+def _devices(session, client, clock, person, *devices, platform=PushPlatform.IOS):
+    """Push devices for `person`: (app_version, days since last seen) each."""
+    user_id = client.get("/users/me", headers=person).json()["id"]
+    for version, days_ago in devices:
+        session.add(PushDevice(
+            user_id=user_id, platform=platform, token=uuid.uuid4().hex, app_version=version,
+            last_seen_at=clock.now - timedelta(days=days_ago),
+        ))
     session.commit()
+
+
+def test_impact_counts_people_a_cutoff_would_turn_away(client, session, clock, admin, make_user, releases):
+    # Each person counts once, by the newest version they've used lately.
+    _devices(session, client, clock, make_user("sun"), ("1.0", 1), ("1.0", 3), ("1.0", 9))  # reinstalls
+    _devices(session, client, clock, make_user("sean"), ("1.0.5", 2))
+    _devices(session, client, clock, make_user("ana"), (None, 2))  # never said: 1.0
+    _devices(session, client, clock, make_user("li"), ("1.0", 40), ("1.2", 1))  # updated since
+    _devices(session, client, clock, make_user("max"), ("1.0", 31))  # not seen lately
+    _devices(session, client, clock, make_user("kim"), ("garbage", 1))
+    _devices(session, client, clock, make_user("jo"), ("1.0", 1), platform=PushPlatform.ANDROID)
 
     def impact(minimum_version):
         response = client.get(
             "/admin/app-cutoffs/ios/impact", headers=admin, params={"minimum_version": minimum_version}
         )
         assert response.status_code == 200, response.text
-        return response.json()["devices_turned_away"], response.json()["devices_total"]
+        return response.json()["people_turned_away"], response.json()["people_total"]
 
-    # 1.0, 1.0.5, and the one that never said (taken as 1.0).
-    assert impact("1.1") == (3, 6)
-    assert impact("1.2.0") == (4, 6)
-    assert impact("1.0") == (0, 6)
+    # sun, sean and ana; li is on 1.2 now, max hasn't opened it in a month.
+    assert impact("1.1") == (3, 4)
+    assert impact("1.2.0") == (3, 4)
+    assert impact("1.3") == (4, 4)
+    assert impact("1.0") == (0, 4)
     bad = client.get("/admin/app-cutoffs/ios/impact", headers=admin, params={"minimum_version": "x"})
     assert bad.status_code == 422
     listed = {p["platform"]: p for p in client.get("/admin/app-releases", headers=admin).json()}
-    assert listed["ios"]["impact"]["devices_turned_away"] == 3
+    assert listed["ios"]["impact"]["people_turned_away"] == 3
 
 
 def test_other_servers_pick_up_changes_within_a_minute(client, session, admin, monkeypatch, releases):
@@ -343,14 +360,13 @@ def test_the_newest_release_cannot_be_blocked(client, admin, releases):
     assert empty.status_code == 422
 
 
-def test_block_impact_counts_devices_on_that_version(client, session, admin, make_user, releases):
-    sun = make_user("sun")
-    user_id = client.get("/users/me", headers=sun).json()["id"]
-    for i, version in enumerate(("1.1", "1.1.0", "1.1.2", "1.2", None)):
-        session.add(PushDevice(user_id=user_id, platform=PushPlatform.IOS, token=f"ios-{i}", app_version=version))
-    session.commit()
+def test_block_impact_counts_people_on_that_version(client, session, clock, admin, make_user, releases):
+    _devices(session, client, clock, make_user("sun"), ("1.1", 1), ("1.1.0", 2))
+    _devices(session, client, clock, make_user("sean"), ("1.1.2", 1))  # a fix of it
+    _devices(session, client, clock, make_user("ana"), ("1.1", 5), ("1.2", 1))  # updated since
+    _devices(session, client, clock, make_user("li"), (None, 1))
     response = client.get(f"/admin/app-releases/{_ids(client, admin)['1.1']}/impact", headers=admin)
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "platform": "ios", "version": "1.1", "devices_turned_away": 2, "devices_total": 5,
+        "platform": "ios", "version": "1.1", "people_turned_away": 1, "people_total": 4,
     }

@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 
 from app import app_releases
-from app.api.deps import SessionDep
+from app.api.deps import Now, SessionDep
 from app.models import AppCutoff, AppPlatform, AppRelease
 from app.schemas import (
     AppCutoffImpact,
@@ -26,13 +26,15 @@ from app.schemas import (
 router = APIRouter(tags=["admin/app-releases"])
 
 
-def _impact(session: SessionDep, platform: AppPlatform, minimum_version: str) -> AppCutoffImpact:
-    below, total = app_releases.devices_below(session, platform, minimum_version)
+def _impact(
+    session: SessionDep, platform: AppPlatform, minimum_version: str, now: Now
+) -> AppCutoffImpact:
+    below, total = app_releases.people_below(session, platform, minimum_version, now)
     return AppCutoffImpact(
         platform=platform,
         minimum_version=minimum_version,
-        devices_turned_away=below,
-        devices_total=total,
+        people_turned_away=below,
+        people_total=total,
     )
 
 
@@ -62,9 +64,9 @@ def _newest_first(session: SessionDep, platform: AppPlatform) -> list[AppRelease
     response_model=list[AppPlatformReleases],
     summary="[admin] List app releases and cutoffs",
 )
-def list_app_releases(session: SessionDep) -> list[AppPlatformReleases]:
+def list_app_releases(session: SessionDep, now: Now) -> list[AppPlatformReleases]:
     """Per platform: every release, newest first, the cutoff if there is one,
-    and how many registered devices that cutoff turns away now."""
+    and how many people that cutoff turns away now."""
     cutoffs = {c.platform: c for c in session.scalars(select(AppCutoff))}
     releases = list(session.scalars(select(AppRelease)))
     result = []
@@ -80,7 +82,7 @@ def list_app_releases(session: SessionDep) -> list[AppPlatformReleases]:
                 platform=platform,
                 releases=[AppReleaseRead.model_validate(r) for r in mine],
                 cutoff=AppCutoffRead.model_validate(cutoff) if cutoff else None,
-                impact=_impact(session, platform, cutoff.minimum_version) if cutoff else None,
+                impact=_impact(session, platform, cutoff.minimum_version, now) if cutoff else None,
                 store_url=app_releases.store_url(platform),
             )
         )
@@ -166,17 +168,18 @@ def delete_app_release(release_id: uuid.UUID, session: SessionDep) -> None:
     response_model=AppReleaseImpact,
     summary="[admin] Preview blocking app release",
 )
-def preview_app_release_block(release_id: uuid.UUID, session: SessionDep) -> AppReleaseImpact:
-    """How many registered devices run this exact version, and so would be
-    turned away by blocking it. Only devices registered for push are known,
-    so it's a lower bound."""
+def preview_app_release_block(
+    release_id: uuid.UUID, session: SessionDep, now: Now
+) -> AppReleaseImpact:
+    """How many people run this exact version, and so would be turned away
+    by blocking it (see AppReleaseImpact for who is known)."""
     release = _release(session, release_id)
-    on, total = app_releases.devices_on(session, release.platform, release.version)
+    on, total = app_releases.people_on(session, release.platform, release.version, now)
     return AppReleaseImpact(
         platform=release.platform,
         version=release.version,
-        devices_turned_away=on,
-        devices_total=total,
+        people_turned_away=on,
+        people_total=total,
     )
 
 
@@ -233,10 +236,10 @@ def preview_app_cutoff(
     platform: AppPlatform,
     minimum_version: Annotated[str, Query(max_length=20)],
     session: SessionDep,
+    now: Now,
 ) -> AppCutoffImpact:
-    """How many registered devices a cutoff at `minimum_version` would turn
-    away, before setting it. Only devices registered for push are known, so
-    it's a lower bound."""
+    """How many people a cutoff at `minimum_version` would turn away, before
+    setting it (see AppCutoffImpact for who is known)."""
     try:
         version = app_releases.canonical_version(minimum_version)
     except ValueError:
@@ -244,7 +247,7 @@ def preview_app_cutoff(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "minimum_version must be numbers separated by dots, like 1.4",
         ) from None
-    return _impact(session, platform, version)
+    return _impact(session, platform, version, now)
 
 
 @router.put(
