@@ -175,10 +175,16 @@ def _error(response: httpx.Response) -> FcmResponse:
 
 def build_fcm_client(settings: Settings) -> FcmClient | None:
     """The client `settings` describe, or None when Android push isn't set up
-    (no service account key, or one that isn't a service account key)."""
+    (no service account key, or one that can't be read or isn't a service
+    account key). Never raises: it's built after a commit, where an error
+    would fail a request whose change was already saved."""
     raw = settings.fcm_service_account_json
     if not raw and settings.fcm_service_account_path:
-        raw = Path(settings.fcm_service_account_path).expanduser().read_text()
+        try:
+            raw = Path(settings.fcm_service_account_path).expanduser().read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.error("Can't read FCM_SERVICE_ACCOUNT_PATH: %s", exc)
+            return None
     if not raw:
         return None
     try:

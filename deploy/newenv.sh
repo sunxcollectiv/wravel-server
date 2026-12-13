@@ -139,6 +139,11 @@ if [[ -n "$APNS_KEY_ID" ]]; then
     if [[ -z "$APNS_KEY_FILE" ]] && (( INTERACTIVE )); then
         read -r -p "Path to the APNs .p8 key file${APNS_PRIVATE_KEY:+ [keep current]}: " APNS_KEY_FILE
     fi
+    # A .env that names the key file instead of inlining it: inline that file.
+    if [[ -z "$APNS_KEY_FILE" && -z "$APNS_PRIVATE_KEY" ]]; then
+        APNS_KEY_FILE="$(old APNS_KEY_PATH)"
+        APNS_KEY_FILE="${APNS_KEY_FILE/#\~/$HOME}"
+    fi
     if [[ -n "$APNS_KEY_FILE" ]]; then
         [[ -f "$APNS_KEY_FILE" ]] || { echo "No file at $APNS_KEY_FILE." >&2; exit 1; }
         APNS_PRIVATE_KEY="$(awk 'NF { printf "%s\\n", $0 }' "$APNS_KEY_FILE")"
@@ -156,6 +161,11 @@ FCM_SERVICE_ACCOUNT_JSON="${FCM_SERVICE_ACCOUNT_JSON:-$(old FCM_SERVICE_ACCOUNT_
 FCM_KEY_FILE="${FCM_KEY_FILE:-}"
 if [[ -z "$FCM_KEY_FILE" ]] && (( INTERACTIVE )); then
     read -r -p "Path to the Firebase service account JSON key${FCM_SERVICE_ACCOUNT_JSON:+ [keep current]} (blank: no Android pushes): " FCM_KEY_FILE
+fi
+# A .env that names the key file instead of inlining it: inline that file.
+if [[ -z "$FCM_KEY_FILE" && -z "$FCM_SERVICE_ACCOUNT_JSON" ]]; then
+    FCM_KEY_FILE="$(old FCM_SERVICE_ACCOUNT_PATH)"
+    FCM_KEY_FILE="${FCM_KEY_FILE/#\~/$HOME}"
 fi
 if [[ -n "$FCM_KEY_FILE" ]]; then
     [[ -f "$FCM_KEY_FILE" ]] || { echo "No file at $FCM_KEY_FILE." >&2; exit 1; }

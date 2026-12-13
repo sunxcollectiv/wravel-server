@@ -371,6 +371,47 @@ def test_each_platform_is_pushed_only_when_configured(client, session, pushes, a
     assert {d.token for d in session.query(PushDevice)} == {"iphone", "pixel"}
 
 
+def test_a_failed_google_sign_in_stops_android_pushes_for_the_batch(
+    client, session, make_user, pushes, apns, fcm, sun, caplog
+):
+    cass = make_user("cass")
+    for user, token in ((sun, "suns-pixel"), (cass, "cass-pixel")):
+        _device(client, user, token, platform="android")
+    _device(client, sun, "suns-iphone")
+    fcm.responses = {
+        "suns-pixel": FcmUnavailable("Google refused the FCM service account"),
+        "cass-pixel": FcmUnavailable("Google refused the FCM service account"),
+    }
+    _notify(session, sun, cass, title="One")
+    _notify(session, sun, cass, title="Two")
+    session.commit()
+
+    with caplog.at_level("ERROR", logger=push.logger.name):
+        assert deliver(session, pushes.ids, apns, fcm) == 2  # the iPhone, twice
+    assert len(fcm.sent) == 1
+    assert len([r for r in caplog.records if "No Android pushes" in r.getMessage()]) == 1
+    assert len({d.token for d in session.query(PushDevice)}) == 3
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [(403, "PERMISSION_DENIED"), (401, "UNAUTHENTICATED")]
+)
+def test_fcm_refusing_our_credentials_is_logged_as_an_error(
+    client, session, pushes, fcm, sun, caplog, status, reason
+):
+    _device(client, sun, "pixel", platform="android")
+    fcm.responses = {"pixel": FcmResponse(status, reason, "Permission denied")}
+    _notify(session, sun)
+    session.commit()
+
+    with caplog.at_level("WARNING", logger=push.logger.name):
+        assert deliver(session, pushes.ids, None, fcm) == 0
+    [record] = [r for r in caplog.records if reason in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert "'outbound-511619'" in record.getMessage()
+    assert {d.token for d in session.query(PushDevice)} == {"pixel"}
+
+
 @pytest.mark.parametrize(
     ("apns_on", "fcm_on", "submitted"),
     [(False, False, 0), (True, False, 1), (False, True, 1), (True, True, 1)],
@@ -677,3 +718,51 @@ def test_fcm_client_is_built_only_when_configured(service_account, tmp_path):
         )
     )
     assert from_file is not None and from_file.project_id == "other-project"
+
+
+def test_unreadable_key_files_leave_push_off_instead_of_raising(tmp_path, caplog):
+    missing = str(tmp_path / "nowhere.json")
+    with caplog.at_level("ERROR"):
+        assert build_fcm_client(Settings(_env_file=None, fcm_service_account_path=missing)) is None
+        assert (
+            build_apns_client(
+                Settings(
+                    _env_file=None,
+                    apns_key_id="KEY123",
+                    apns_team_id="TEAM456",
+                    apns_key_path=missing,
+                )
+            )
+            is None
+        )
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("FCM_SERVICE_ACCOUNT_PATH" in m for m in messages)
+    assert any("APNS_KEY_PATH" in m for m in messages)
+
+
+def test_a_commit_still_succeeds_when_a_push_key_file_is_missing(
+    session, sun, monkeypatch, tmp_path
+):
+    """The senders are built in the after_commit hook: a bad key path must not
+    fail the request whose change was saved."""
+    from app.services.apns import get_apns_client
+    from app.services.fcm import get_fcm_client
+
+    settings = Settings(
+        _env_file=None,
+        fcm_service_account_path=str(tmp_path / "gone.json"),
+        apns_key_id="KEY123",
+        apns_team_id="TEAM456",
+        apns_key_path=str(tmp_path / "gone.p8"),
+    )
+    monkeypatch.setattr("app.services.fcm.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.apns.get_settings", lambda: settings)
+    get_fcm_client.cache_clear()
+    get_apns_client.cache_clear()
+    monkeypatch.setattr(push, "dispatcher", push._deliver_in_background)
+    try:
+        _notify(session, sun)
+        session.commit()
+    finally:
+        get_fcm_client.cache_clear()
+        get_apns_client.cache_clear()

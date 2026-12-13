@@ -37,7 +37,7 @@ from app.models import (
     User,
 )
 from app.services.apns import ApnsClient, get_apns_client
-from app.services.fcm import FcmClient, get_fcm_client
+from app.services.fcm import FcmClient, FcmUnavailable, get_fcm_client
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,9 @@ def deliver(
 
     accepted = 0
     dead: set[uuid.UUID] = set()
+    # Set when Google won't sign us in: the rest of the batch can't go out
+    # either, so it isn't tried device by device.
+    fcm_down = False
     for notification in wanted:
         trip_title = trip_titles.get(notification.trip_id)
         for device in devices.get(notification.user_id, []):
@@ -224,8 +227,15 @@ def deliver(
                 ok, token_is_dead = _send_apns(apns, notification, device, content)
             else:
                 assert fcm is not None
+                if fcm_down:
+                    continue
                 data = android_payload(notification, trip_title)
-                ok, token_is_dead = _send_fcm(fcm, notification, device, data)
+                try:
+                    ok, token_is_dead = _send_fcm(fcm, notification, device, data)
+                except FcmUnavailable as exc:
+                    logger.error("No Android pushes for this batch: %s", exc)
+                    fcm_down = True
+                    continue
             if ok:
                 accepted += 1
             elif token_is_dead:
@@ -271,9 +281,12 @@ def _send_apns(
 def _send_fcm(
     client: FcmClient, notification: Notification, device: PushDevice, data: dict[str, str]
 ) -> tuple[bool, bool]:
-    """Send one push to an Android device; returns (accepted, token is dead)."""
+    """Send one push to an Android device; returns (accepted, token is dead).
+    Raises FcmUnavailable if Google won't sign us in."""
     try:
         response = client.send(device.token, data, collapse_key=notification.dedupe_key)
+    except FcmUnavailable:
+        raise
     except Exception:
         logger.exception("FCM unreachable for device %s", device.id)
         return False, False
@@ -287,6 +300,20 @@ def _send_fcm(
                 "FCM_PROJECT_ID is %r; the token is for another Firebase project",
                 notification.id,
                 device.id,
+                client.project_id,
+            )
+        elif response.status in (401, 403):
+            # Our credentials, not the device: the service account can't send
+            # for this project (no messaging role, the FCM API turned off, or
+            # the key from another project). Every Android push fails.
+            logger.error(
+                "FCM refused notification %s for device %s: %s %s %s. "
+                "Check the FCM service account's access to project %r",
+                notification.id,
+                device.id,
+                response.status,
+                response.reason,
+                response.message,
                 client.project_id,
             )
         else:
