@@ -149,6 +149,25 @@ else
 fi
 ask APNS_USE_SANDBOX "APNs sandbox (true for Xcode builds, false for TestFlight/App Store)" "$APNS_USE_SANDBOX_DEFAULT"
 
+# Android pushes go through Firebase Cloud Messaging as the Firebase project's
+# service account (firebase-adminsdk). Its JSON key is inlined on one line,
+# like the Play key below.
+FCM_SERVICE_ACCOUNT_JSON="${FCM_SERVICE_ACCOUNT_JSON:-$(old FCM_SERVICE_ACCOUNT_JSON)}"
+FCM_KEY_FILE="${FCM_KEY_FILE:-}"
+if [[ -z "$FCM_KEY_FILE" ]] && (( INTERACTIVE )); then
+    read -r -p "Path to the Firebase service account JSON key${FCM_SERVICE_ACCOUNT_JSON:+ [keep current]} (blank: no Android pushes): " FCM_KEY_FILE
+fi
+if [[ -n "$FCM_KEY_FILE" ]]; then
+    [[ -f "$FCM_KEY_FILE" ]] || { echo "No file at $FCM_KEY_FILE." >&2; exit 1; }
+    FCM_SERVICE_ACCOUNT_JSON="$(tr -d '\n\r' < "$FCM_KEY_FILE")"
+fi
+if [[ -n "$FCM_SERVICE_ACCOUNT_JSON" ]]; then
+    [[ "$FCM_SERVICE_ACCOUNT_JSON" == *'"client_email"'*'"private_key"'* || "$FCM_SERVICE_ACCOUNT_JSON" == *'"private_key"'*'"client_email"'* ]] \
+        || { echo "The Firebase key isn't a service account JSON key (no client_email/private_key)." >&2; exit 1; }
+    [[ "$FCM_SERVICE_ACCOUNT_JSON" != *'$'* ]] \
+        || { echo "The Firebase key contains '\$', which Compose would mangle." >&2; exit 1; }
+fi
+
 # Only prod takes App Store purchases.
 if [[ "$ENV_NAME" == prod ]]; then
     ask STOREKIT_APP_APPLE_ID "App Store numeric Apple ID (production purchases are refused without it)"
@@ -253,6 +272,8 @@ umask 077
     line APNS_TEAM_ID "$APNS_TEAM_ID"
     line APNS_PRIVATE_KEY "$APNS_PRIVATE_KEY"
     line APNS_USE_SANDBOX "$APNS_USE_SANDBOX"
+    echo "# Android pushes: Firebase service account key (JSON, one line)."
+    line FCM_SERVICE_ACCOUNT_JSON "$FCM_SERVICE_ACCOUNT_JSON"
     echo
     echo "# --- StoreKit in-app purchases -------------------------------------------"
     line STOREKIT_APP_APPLE_ID "$STOREKIT_APP_APPLE_ID"

@@ -80,6 +80,15 @@ class Settings(BaseSettings):
     # Debug builds (Xcode, the simulator) get sandbox tokens; TestFlight and
     # App Store builds get production ones. Each only works on its own host.
     apns_use_sandbox: bool = True
+    # Firebase Cloud Messaging, for pushes to the Android app: the JSON key of
+    # a service account in the app's Firebase project (Project settings,
+    # Service accounts: the firebase-adminsdk account), either inline (on one
+    # line; deploy/newenv.sh does it) or as a path to the file. With no key,
+    # Android devices get no pushes and the inbox works as before.
+    fcm_service_account_json: str | None = None
+    fcm_service_account_path: str | None = None
+    # The Firebase project the app's google-services.json is for.
+    fcm_project_id: str = "outbound-511619"
     # StoreKit: credits bought in the app, verified against Apple's root
     # certificate (app/certs) for this bundle id. Sandbox purchases (TestFlight,
     # sandbox testers) are accepted by default, since App Review buys with
