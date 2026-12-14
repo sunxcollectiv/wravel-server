@@ -1,11 +1,20 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from app.models import User
 
 SUN = {"email": "sun@example.com", "password": "correct horse battery", "display_name": "Sun"}
+
+
+@pytest.fixture(autouse=True)
+def real_time(clock):
+    """The database refuses versions in force before its own now(), so the
+    app's clock starts at the real time here, not the pinned one."""
+    clock.now = datetime.now(UTC)
 
 
 def _publish(client, admin, title, *, effective_at=None, body=None):
@@ -201,3 +210,45 @@ def test_only_the_public_terms_are_open_to_other_sites(client, admin, make_user)
     ):
         response = client.get(path, headers={**origin, **headers})
         assert "access-control-allow-origin" not in response.headers, path
+
+
+def _refused(session, sql, **params):
+    """Runs `sql` in a savepoint: the database's reason for refusing it, or
+    None."""
+    savepoint = session.begin_nested()
+    try:
+        session.execute(text(sql), params)
+    except DBAPIError as exc:
+        savepoint.rollback()
+        return str(exc.orig)
+    savepoint.rollback()
+    return None
+
+
+def test_the_database_holds_versions_in_force_too(client, admin, session, clock):
+    current = _publish(client, admin, "v1")
+    later = _publish(client, admin, "v2", effective_at=clock.now + timedelta(days=7))
+    in_force = {"id": current["id"]}
+    scheduled = {"id": later["id"]}
+
+    in_force_refusal = "is in force and can't change"
+    update = "UPDATE terms_versions SET body = 'x' WHERE id = :id"
+    assert in_force_refusal in _refused(session, update, **in_force)
+    delete = "DELETE FROM terms_versions WHERE id = :id"
+    assert in_force_refusal in _refused(session, delete, **in_force)
+    assert "can't be emptied" in _refused(session, "TRUNCATE terms_versions")
+    assert "in the past" in _refused(
+        session,
+        "INSERT INTO terms_versions (id, effective_at, title, body)"
+        " VALUES (gen_random_uuid(), now() - interval '1 day', 'old', 'x')",
+    )
+    assert "in the past" in _refused(
+        session,
+        "UPDATE terms_versions SET effective_at = now() - interval '1 day' WHERE id = :id",
+        **scheduled,
+    )
+
+    # A scheduled version is still free to change, by hand as by the API.
+    fix = "UPDATE terms_versions SET body = 'fixed' WHERE id = :id"
+    assert _refused(session, fix, **scheduled) is None
+    assert _refused(session, delete, **scheduled) is None
