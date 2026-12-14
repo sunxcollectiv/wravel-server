@@ -18,6 +18,7 @@ from app.models.notification import (
 from app.models.password_reset import PasswordReset
 from app.models.place import Place
 from app.models.service_token import ServiceToken
+from app.models.terms_version import TermsVersion
 from app.models.trip import Trip, TripDay, TripGroup, TripMember, TripRole
 from app.models.trip_item import (
     LodgingType,
@@ -61,6 +62,7 @@ __all__ = [
     "PushPlatform",
     "ServiceToken",
     "RsvpStatus",
+    "TermsVersion",
     "TransitMode",
     "Trip",
     "TripDay",

@@ -1745,3 +1745,42 @@ class AppPlatformReleases(BaseModel):
     # Who the cutoff turns away now. None without one.
     impact: AppCutoffImpact | None
     store_url: str | None
+
+
+# --- terms and conditions ---
+
+
+class TermsVersionSummary(ReadModel):
+    """A version without its text, for the history. `effective_at` is what
+    identifies it: it is in force from then until the next version's."""
+
+    id: uuid.UUID
+    effective_at: datetime
+    title: str
+
+
+class TermsVersionRead(TermsVersionSummary):
+    # Markdown.
+    body: str
+
+
+class TermsVersionCreate(BaseModel):
+    """A new version. `effective_at` (now when omitted) can't be in the past:
+    that would change what people who signed up since agreed to."""
+
+    effective_at: AwareDatetime | None = None
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1)
+
+
+class TermsVersionUpdate(BaseModel):
+    """Only a version that hasn't taken effect yet can be edited."""
+
+    effective_at: AwareDatetime | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    body: str | None = Field(default=None, min_length=1)
+
+
+class TermsVersionAdminRead(TermsVersionRead):
+    created_at: datetime
+    updated_at: datetime
