@@ -282,7 +282,9 @@ umask 077
     line APNS_TEAM_ID "$APNS_TEAM_ID"
     line APNS_PRIVATE_KEY "$APNS_PRIVATE_KEY"
     line APNS_USE_SANDBOX "$APNS_USE_SANDBOX"
-    echo "# Android pushes: Firebase service account key (JSON, one line)."
+    echo
+    echo "# --- Android push notifications (Firebase) -------------------------------"
+    echo "# Service account key (JSON, one line). Without it Android devices get no pushes."
     line FCM_SERVICE_ACCOUNT_JSON "$FCM_SERVICE_ACCOUNT_JSON"
     echo
     echo "# --- StoreKit in-app purchases -------------------------------------------"
