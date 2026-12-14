@@ -40,9 +40,10 @@ the password included, are the defaults. So to change one key, run it with
 hand, so the environments stay alike. A value already exported in the shell is
 used without asking, so it can also run unattended
 (`GOOGLE_MAPS_API_KEY=... deploy/newenv.sh prod </dev/null`). For pushes it
-asks for the APNs `.p8` file and inlines the key into `.env`, and for Android
-purchases the Google Play service account's JSON key (`PLAY_KEY_FILE=...` when
-unattended), likewise.
+asks for the APNs `.p8` file and inlines the key into `.env`, for Android
+pushes the Firebase service account's JSON key (`FCM_KEY_FILE=...` when
+unattended), and for Android purchases the Google Play service account's JSON
+key (`PLAY_KEY_FILE=...`), likewise.
 
 ## Local development
 
@@ -389,6 +390,8 @@ switched off.
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_PRIVATE_KEY` or `APNS_KEY_PATH` | Push notifications. Without a key, pushes are skipped. `APNS_TEAM_ID` must be `D5AQ745Q3D`, and the `.p8` key must be one created in that team |
 | `APNS_TOPIC` | The app's bundle id, `app.wravel` (the default). Leave it unset. If it doesn't match the app, Apple refuses every push with `400 DeviceTokenNotForTopic`, which is logged as an error. The token is fine, so it is kept |
 | `APNS_USE_SANDBOX` | `true` (default) for Xcode builds; `false` for TestFlight and App Store builds |
+| `FCM_SERVICE_ACCOUNT_JSON` or `FCM_SERVICE_ACCOUNT_PATH` | Push notifications to Android. Without a key, Android devices get no pushes. The JSON key of the Firebase project's service account (Firebase console, Project settings, Service accounts: Generate new private key), on one line when inline. One key serves debug and release builds alike |
+| `FCM_PROJECT_ID` | The Firebase project the app's `google-services.json` is for, `outbound-511619` (the default). Leave it unset. If tokens come from another project, Google refuses every push with `403 SENDER_ID_MISMATCH`, which is logged as an error. The token is fine, so it is kept |
 | `STOREKIT_BUNDLE_ID` | The bundle id purchases must be for, `app.wravel` (the default). Leave it unset. The credit products are `app.wravel.credits.{500,1500,2500,5000}` (`app/services/purchases.py`), matching App Store Connect and the app's `Wravel.storekit` |
 | `STOREKIT_APP_APPLE_ID` | Required to accept production in-app purchases |
 | `STOREKIT_ALLOW_XCODE` | Accept unsigned Xcode purchases. Local servers only |
@@ -396,7 +399,7 @@ switched off.
 | `PLAY_SERVICE_ACCOUNT_JSON` | Required to accept Android purchases (otherwise they get a 503). The JSON key of a Google Cloud service account, on one line. Set up once for every environment: enable the Google Play Android Developer API in the Cloud project, create the service account and a JSON key, then in the Play Console (Users and permissions) invite its email with "View financial data, orders and cancellation survey responses". Google can take up to a day to accept it; until then purchases get a 503 and `Google Play refused our credentials` is logged |
 | `PLAY_ALLOW_TEST` | Accept license testers' purchases (`purchaseType` 0), which are free. Testers buy against the production app too, so in prod this lets any tester mint real credits: turn it off once release testing is done |
 
-Never commit `.env`, an APNs `.p8` key or a Play service account key. The first two are git-ignored; keep the Play key file outside the checkout.
+Never commit `.env`, an APNs `.p8` key, or a Firebase or Play service account key. The first two are git-ignored; keep the service account key files outside the checkout.
 
 ## Accounts
 

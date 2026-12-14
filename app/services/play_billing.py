@@ -14,7 +14,6 @@ it, and consuming acknowledges too.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import threading
 import time
@@ -27,13 +26,13 @@ import httpx
 import jwt
 
 from app.config import get_settings
+from app.services.google_auth import JWT_BEARER_GRANT, ServiceAccount
 from app.services.purchases import PRODUCTS, PurchaseNotVerified, StoreUnavailable
 
 logger = logging.getLogger(__name__)
 
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3"
-DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 # purchaseState
 PURCHASED, CANCELLED, PENDING = 0, 1, 2
@@ -62,26 +61,6 @@ class VerifiedPlayPurchase:
         else:
             key = "token:" + hashlib.sha256(self.purchase_token.encode()).hexdigest()
         return f"google:{'test:' if self.test else ''}{key}"
-
-
-@dataclass(frozen=True)
-class ServiceAccount:
-    email: str
-    private_key: str
-    token_uri: str
-
-    @classmethod
-    def from_json(cls, raw: str) -> ServiceAccount:
-        """From a service account's JSON key file. Raises ValueError."""
-        try:
-            key = json.loads(raw)
-            return cls(
-                email=key["client_email"],
-                private_key=key["private_key"],
-                token_uri=key.get("token_uri") or DEFAULT_TOKEN_URI,
-            )
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise ValueError("not a service account JSON key") from exc
 
 
 class PlayBillingVerifier:
@@ -192,7 +171,7 @@ class PlayBillingVerifier:
                 resp = self._http.post(
                     self._account.token_uri,
                     data={
-                        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                        "grant_type": JWT_BEARER_GRANT,
                         "assertion": assertion,
                     },
                 )

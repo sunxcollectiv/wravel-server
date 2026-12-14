@@ -139,6 +139,11 @@ if [[ -n "$APNS_KEY_ID" ]]; then
     if [[ -z "$APNS_KEY_FILE" ]] && (( INTERACTIVE )); then
         read -r -p "Path to the APNs .p8 key file${APNS_PRIVATE_KEY:+ [keep current]}: " APNS_KEY_FILE
     fi
+    # A .env that names the key file instead of inlining it: inline that file.
+    if [[ -z "$APNS_KEY_FILE" && -z "$APNS_PRIVATE_KEY" ]]; then
+        APNS_KEY_FILE="$(old APNS_KEY_PATH)"
+        APNS_KEY_FILE="${APNS_KEY_FILE/#\~/$HOME}"
+    fi
     if [[ -n "$APNS_KEY_FILE" ]]; then
         [[ -f "$APNS_KEY_FILE" ]] || { echo "No file at $APNS_KEY_FILE." >&2; exit 1; }
         APNS_PRIVATE_KEY="$(awk 'NF { printf "%s\\n", $0 }' "$APNS_KEY_FILE")"
@@ -148,6 +153,30 @@ else
     APNS_PRIVATE_KEY=""
 fi
 ask APNS_USE_SANDBOX "APNs sandbox (true for Xcode builds, false for TestFlight/App Store)" "$APNS_USE_SANDBOX_DEFAULT"
+
+# Android pushes go through Firebase Cloud Messaging as the Firebase project's
+# service account (firebase-adminsdk). Its JSON key is inlined on one line,
+# like the Play key below.
+FCM_SERVICE_ACCOUNT_JSON="${FCM_SERVICE_ACCOUNT_JSON:-$(old FCM_SERVICE_ACCOUNT_JSON)}"
+FCM_KEY_FILE="${FCM_KEY_FILE:-}"
+if [[ -z "$FCM_KEY_FILE" ]] && (( INTERACTIVE )); then
+    read -r -p "Path to the Firebase service account JSON key${FCM_SERVICE_ACCOUNT_JSON:+ [keep current]} (blank: no Android pushes): " FCM_KEY_FILE
+fi
+# A .env that names the key file instead of inlining it: inline that file.
+if [[ -z "$FCM_KEY_FILE" && -z "$FCM_SERVICE_ACCOUNT_JSON" ]]; then
+    FCM_KEY_FILE="$(old FCM_SERVICE_ACCOUNT_PATH)"
+    FCM_KEY_FILE="${FCM_KEY_FILE/#\~/$HOME}"
+fi
+if [[ -n "$FCM_KEY_FILE" ]]; then
+    [[ -f "$FCM_KEY_FILE" ]] || { echo "No file at $FCM_KEY_FILE." >&2; exit 1; }
+    FCM_SERVICE_ACCOUNT_JSON="$(tr -d '\n\r' < "$FCM_KEY_FILE")"
+fi
+if [[ -n "$FCM_SERVICE_ACCOUNT_JSON" ]]; then
+    [[ "$FCM_SERVICE_ACCOUNT_JSON" == *'"client_email"'*'"private_key"'* || "$FCM_SERVICE_ACCOUNT_JSON" == *'"private_key"'*'"client_email"'* ]] \
+        || { echo "The Firebase key isn't a service account JSON key (no client_email/private_key)." >&2; exit 1; }
+    [[ "$FCM_SERVICE_ACCOUNT_JSON" != *'$'* ]] \
+        || { echo "The Firebase key contains '\$', which Compose would mangle." >&2; exit 1; }
+fi
 
 # Only prod takes App Store purchases.
 if [[ "$ENV_NAME" == prod ]]; then
@@ -253,6 +282,10 @@ umask 077
     line APNS_TEAM_ID "$APNS_TEAM_ID"
     line APNS_PRIVATE_KEY "$APNS_PRIVATE_KEY"
     line APNS_USE_SANDBOX "$APNS_USE_SANDBOX"
+    echo
+    echo "# --- Android push notifications (Firebase) -------------------------------"
+    echo "# Service account key (JSON, one line). Without it Android devices get no pushes."
+    line FCM_SERVICE_ACCOUNT_JSON "$FCM_SERVICE_ACCOUNT_JSON"
     echo
     echo "# --- StoreKit in-app purchases -------------------------------------------"
     line STOREKIT_APP_APPLE_ID "$STOREKIT_APP_APPLE_ID"

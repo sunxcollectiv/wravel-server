@@ -24,6 +24,7 @@ from app.services import credits as credits_service
 from app.services import push
 from app.services.credits import grant
 from app.services.apns import ApnsClient, ApnsResponse
+from app.services.fcm import FcmClient, FcmResponse
 from app.services.google_places import (
     GooglePlaceNotFound,
     GooglePlacesClient,
@@ -309,6 +310,29 @@ class FakeApns(ApnsClient):
 @pytest.fixture
 def apns() -> FakeApns:
     return FakeApns()
+
+
+class FakeFcm(FcmClient):
+    """Records what it was asked to send. Set `responses[token]` to make a
+    token get that answer from "Google" (default: accepted), or put an
+    exception there to make the send fail outright."""
+
+    def __init__(self) -> None:
+        self.project_id = "outbound-511619"
+        self.sent: list[tuple[str, dict[str, str], str | None]] = []
+        self.responses: dict[str, FcmResponse | Exception] = {}
+
+    def send(self, device_token, data, *, collapse_key=None) -> FcmResponse:
+        self.sent.append((device_token, data, collapse_key))
+        response = self.responses.get(device_token, FcmResponse(200))
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+@pytest.fixture
+def fcm() -> FakeFcm:
+    return FakeFcm()
 
 
 class FakeMailer(Mailer):

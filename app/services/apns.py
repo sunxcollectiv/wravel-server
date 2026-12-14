@@ -8,6 +8,7 @@ See https://developer.apple.com/documentation/usernotifications/sending-notifica
 
 import hashlib
 import json
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ import httpx
 import jwt
 
 from app.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 SANDBOX_HOST = "https://api.sandbox.push.apple.com"
 PRODUCTION_HOST = "https://api.push.apple.com"
@@ -133,10 +136,16 @@ class ApnsClient:
 
 def build_apns_client(settings: Settings) -> ApnsClient | None:
     """The client `settings` describe, or None when push isn't set up (no key,
-    key id or team id)."""
+    key id or team id, or a key file that can't be read). Never raises: it's
+    built after a commit, where an error would fail a request whose change
+    was already saved."""
     private_key = settings.apns_private_key
     if not private_key and settings.apns_key_path:
-        private_key = Path(settings.apns_key_path).expanduser().read_text()
+        try:
+            private_key = Path(settings.apns_key_path).expanduser().read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.error("Can't read APNS_KEY_PATH: %s", exc)
+            return None
     if not (private_key and settings.apns_key_id and settings.apns_team_id):
         return None
     return ApnsClient(
