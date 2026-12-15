@@ -500,7 +500,7 @@ def list_members(trip: ViewableTrip, session: SessionDep) -> list[TripMember]:
         select(TripMember)
         .where(TripMember.trip_id == trip.id)
         .options(selectinload(TripMember.user))
-        .order_by(TripMember.created_at, TripMember.id)
+        .order_by(TripMember.seq)
     )
     return list(session.scalars(query))
 

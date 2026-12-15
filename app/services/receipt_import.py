@@ -132,7 +132,7 @@ def _roster(session: Session, trip: Trip) -> list[TripMember]:
             select(TripMember)
             .where(TripMember.trip_id == trip.id)
             .options(selectinload(TripMember.user))
-            .order_by(TripMember.created_at, TripMember.id)
+            .order_by(TripMember.seq)
         )
     )
 
