@@ -13,6 +13,7 @@ from app.models.base import TimestampMixin, UUIDPrimaryKeyMixin
 from app.models.area import Area
 
 if TYPE_CHECKING:
+    from app.models.place_photo import PlacePhoto
     from app.services.google_places import ResolvedPhoto
 
 
@@ -78,6 +79,16 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     area: Mapped[Area | None] = relationship()
+    # The photo of our own picked as this place's cover, if any (see
+    # PlacePhoto). Read-only here, and loaded with the place, in one query for
+    # however many places, since every card showing a place wants it. Expire it
+    # after changing which photo is the cover.
+    own_cover: Mapped[PlacePhoto | None] = relationship(
+        primaryjoin="and_(PlacePhoto.place_id == Place.id, PlacePhoto.is_cover)",
+        viewonly=True,
+        uselist=False,
+        lazy="selectin",
+    )
 
     def name_in(self, language: str) -> str | None:
         """The name in `language`. That is our own name unless it is known to
@@ -94,15 +105,20 @@ class Place(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     @property
     def cover_photo(self) -> ResolvedPhoto | None:
-        """A ready-to-load Google cover photo built from the cached google_data,
-        or None when the place has no usable photo (or Google isn't configured).
+        """The photo to show for this place, ready to load: our own cover when
+        one has been picked, else Google's, built from the cached google_data.
+        None when the place has neither (or it only has Google's and Google
+        isn't configured).
 
-        Derived, never stored: the resolved URL embeds the API key and points at
-        a short-lived CDN redirect, so it must be built fresh on each read.
+        Derived, never stored: Google's URL embeds the API key and points at a
+        short-lived CDN redirect, so it must be built fresh on each read.
         """
         # Imported lazily: the service layer imports this model.
         from app.services.google_places import GooglePlacesNotConfigured, resolve_cover_photo
+        from app.services.place_photos import resolve_own_cover
 
+        if self.own_cover is not None:
+            return resolve_own_cover(self.own_cover)
         try:
             return resolve_cover_photo(self)
         except GooglePlacesNotConfigured:

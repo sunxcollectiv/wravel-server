@@ -34,7 +34,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.db import Base
-from app.models import Place
+from app.models import Place, PlacePhoto
 from app.services.google_places import (
     GooglePlaceNotFound,
     GooglePlacesClient,
@@ -180,7 +180,10 @@ def merge_places(session: Session, duplicate: Place, keeper: Place) -> None:
     """Fold one place into another that is the same real-world spot. Whatever
     pointed at the duplicate (trip items, days, transit segments) is repointed
     to the keeper, the keeper takes any field it is missing from the duplicate,
-    and the duplicate is deleted. The keeper's own values always win."""
+    and the duplicate is deleted. The keeper's own values always win.
+
+    Our own photos of the duplicate go to the keeper too (see _merge_photos)."""
+    moved = _merge_photos(session, duplicate, keeper)
     for table in Base.metadata.sorted_tables:
         for foreign_key in table.foreign_keys:
             if foreign_key.column.table.name == Place.__tablename__:
@@ -194,6 +197,40 @@ def merge_places(session: Session, duplicate: Place, keeper: Place) -> None:
             setattr(keeper, field, getattr(duplicate, field))
     session.delete(duplicate)
     session.flush()
+    # Repointed behind the session's back, like everything else above.
+    for photo in moved:
+        session.expire(photo)
+    session.expire(keeper, ["own_cover"])  # it may have just gained one
+
+
+def _merge_photos(session: Session, duplicate: Place, keeper: Place) -> list[PlacePhoto]:
+    """Get the duplicate's own photos ready to be repointed to the keeper, and
+    return the ones that will be. A place has each file once and one cover at
+    most, so: a photo the keeper already has is dropped, and the keeper's cover
+    stays the cover. The duplicate's cover carries over only when the keeper
+    has none."""
+    kept = {
+        photo.sha256: photo
+        for photo in session.scalars(select(PlacePhoto).where(PlacePhoto.place_id == keeper.id))
+    }
+    keeper_has_cover = any(photo.is_cover for photo in kept.values())
+    moved = []
+    new_cover = None
+    for photo in session.scalars(select(PlacePhoto).where(PlacePhoto.place_id == duplicate.id)):
+        twin = kept.get(photo.sha256)
+        if twin is None:
+            if photo.is_cover and keeper_has_cover:
+                photo.is_cover = False
+            moved.append(photo)
+            continue
+        if photo.is_cover and not keeper_has_cover:
+            new_cover = twin  # the same picture, in the keeper's copy
+        session.delete(photo)
+    session.flush()
+    if new_cover is not None:
+        new_cover.is_cover = True
+        session.flush()
+    return moved
 
 
 def _merge_into(session: Session, seeded: Place, keeper: Place) -> None:

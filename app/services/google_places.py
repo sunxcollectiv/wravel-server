@@ -447,10 +447,13 @@ class PhotoAttribution:
 
 @dataclass(frozen=True)
 class ResolvedPhoto:
-    url: str  # ready for an <img src>; redirects to Google's CDN at load time
+    url: str  # ready for an <img src>; Google's redirects to its CDN at load time
     name: str  # the photo resource name this resolved to
     attributions: list[PhotoAttribution]
     is_stale: bool  # cache older than the 30-day cap; refresh before trusting
+    # Whose photo it is: "google", or "wravel" for one of our own
+    # (services.place_photos), which may be kept and is never stale.
+    source: str = "google"
 
 
 def build_photo_url(

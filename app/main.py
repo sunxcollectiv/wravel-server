@@ -101,6 +101,7 @@ app.include_router(users.router)
 app.include_router(trips.router)
 app.include_router(trip_items.router)
 app.include_router(places.router)
+app.include_router(places.photo_router)  # our own place photos, no token
 app.include_router(place_search.router)
 app.include_router(areas.router)
 app.include_router(received_images.router)  # user-facing POST /received/images/process
