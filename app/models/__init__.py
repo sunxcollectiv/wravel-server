@@ -17,6 +17,7 @@ from app.models.notification import (
 )
 from app.models.password_reset import PasswordReset
 from app.models.place import Place
+from app.models.place_photo import PlacePhoto, PlacePhotoSource
 from app.models.service_token import ServiceToken
 from app.models.terms_version import TermsVersion
 from app.models.trip import Trip, TripDay, TripGroup, TripMember, TripRole
@@ -58,6 +59,8 @@ __all__ = [
     "NotificationPreference",
     "PasswordReset",
     "Place",
+    "PlacePhoto",
+    "PlacePhotoSource",
     "PushDevice",
     "PushPlatform",
     "ServiceToken",

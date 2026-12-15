@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pyjwt[crypto]>=2.8",
     "app-store-server-library>=3.1",
+    "pillow>=11",
 ]
 
 [project.optional-dependencies]

@@ -361,6 +361,7 @@ above on a timer, copied elsewhere, is enough.
 | Area photos | Unsplash, via the backfill script or on demand when a trip is opened |
 | Airports | `scripts/bootstrap.py` (list in `app/seeds/_airports_data.py`), as places with category `airport` |
 | Other places | Not seeded. Created from Google as people add them to trips |
+| Place photos | Not seeded. Uploaded by staff; they live in the database, so `pg_dump` carries them |
 | Users, trips, credits, notifications | Not seeded. Move them with `pg_dump` / `pg_restore` |
 
 A few areas with no `kind` (for example "New York") appear on their own: they
@@ -542,6 +543,40 @@ only if exactly one lodging result agrees on **both** name and address
 `google_place_id`. If another place already holds that Google id, the stay is
 merged into it. Anything less certain is left as imported, and isn't searched
 again unless its name or address is edited.
+
+## Place photos
+
+A place shows Google's photo by default. Each load of one is billed, and
+Google's terms don't allow storing it. A place can instead be given photos of
+our own, and one of them picked as its cover. Staff do this from the management
+console, through `/admin/places/{place_id}/photos` and
+`/admin/places/{place_id}/cover-photo`.
+
+- A place can hold several photos. Adding one doesn't make it the cover; that
+  is picked separately, and picking none goes back to Google's photo.
+- Every photo records where it is from (`source_type`) and when it was
+  uploaded (`created_at`):
+
+  | `source_type` | Meaning |
+  |---|---|
+  | `external` | Taken from somewhere else. `source_url`, the page it came from, is required |
+  | `internal` | Our own, taken by staff |
+  | `user_upload` | Uploaded by a user (`uploaded_by_id`, if known) |
+
+  `attribution` is the credit shown with the photo; `note` is for staff (a
+  licence, who gave permission).
+- Uploads are JPEG, PNG or WebP, up to 10 MB. Whatever arrives is stored as a
+  JPEG of at most 1600 px a side with all metadata removed, a phone photo's
+  location included (`app/services/place_photos.py`).
+- The images are kept in the database (`place_photos.data`) and served without
+  a token from `/place-photos/{id}/content`, since the apps load a cover's URL
+  directly. That URL is built from `PUBLIC_URL`, so it must be the address
+  phones reach the server at.
+- The apps need no change. A place's `cover_photo` carries our cover when one
+  is picked and Google's otherwise, and its `source` (`wravel` or `google`)
+  says which. Ours may be cached on the device; Google's may not.
+- Deleting a photo removes the image and its URL stops working, which is how
+  a photo is taken down if its owner asks.
 
 ## Place search
 

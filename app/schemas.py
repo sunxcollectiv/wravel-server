@@ -26,6 +26,7 @@ from app.models import (
     LodgingType,
     NotificationCategory,
     NotificationChannel,
+    PlacePhotoSource,
     PushPlatform,
     RsvpStatus,
     TransitMode,
@@ -475,14 +476,60 @@ class PhotoAttribution(ReadModel):
 
 
 class CoverPhoto(ReadModel):
-    """A ready-to-load Google cover photo. `url` is good for an <img src> but is
-    ephemeral (embeds the key, redirects to a short-lived CDN URL) — never store
-    it. `attributions` must be shown with the image. `is_stale` flags a cache
-    past the 30-day cap that should be refreshed."""
+    """A ready-to-load cover photo for a place. `source` says whose it is.
+
+    "google": `url` is good for an <img src> but is ephemeral (embeds the key,
+    redirects to a short-lived CDN URL) — never store it or the image. Each
+    load is billed. `is_stale` flags a cache past the 30-day cap that should be
+    refreshed.
+
+    "wravel": one of our own photos, picked for the place. `url` always serves
+    the same image, so the image may be kept on the device. Never stale.
+
+    Either way `attributions`, when there are any, must be shown with the image."""
 
     url: str
     attributions: list[PhotoAttribution]
     is_stale: bool
+    source: Literal["google", "wravel"] = "google"
+
+
+class PlacePhotoRead(ReadModel):
+    """One of our own photos of a place (not Google's). `url` serves the image
+    to anyone, with no token, and never changes what it serves. `created_at` is
+    when it was uploaded. `source_url` is set exactly when `source_type` is
+    "external"; `attribution` is the credit shown with the photo, `note` is for
+    staff only."""
+
+    id: uuid.UUID
+    place_id: uuid.UUID
+    url: str
+    source_type: PlacePhotoSource
+    source_url: str | None
+    uploaded_by_id: uuid.UUID | None
+    attribution: str | None
+    note: str | None
+    width: int
+    height: int
+    byte_size: int
+    is_cover: bool
+    created_at: datetime
+
+
+class PlacePhotoUpdate(BaseModel):
+    """Changes to where a photo is said to come from (only the fields sent)."""
+
+    source_type: PlacePhotoSource | None = None
+    source_url: Url | None = None
+    uploaded_by_id: uuid.UUID | None = None
+    attribution: str | None = Field(default=None, max_length=500)
+    note: str | None = None
+
+
+class PlaceCoverPhotoSet(BaseModel):
+    """The photo to show for the place; null goes back to Google's."""
+
+    photo_id: uuid.UUID | None
 
 
 class PlaceRead(ReadModel):
