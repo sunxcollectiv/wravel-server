@@ -13,6 +13,7 @@ from app.api import (
     received_images,
     trip_items,
     place_search,
+    terms,
     trips,
     users,
     webhooks,
@@ -52,6 +53,7 @@ TAGS_METADATA = [
     {"name": "notifications", "description": "The in-app inbox, per-category/channel preferences, and push-device registration."},
     {"name": "pricing", "description": "The rate tables trips are priced from."},
     {"name": "credits", "description": "The caller's credit balance and ledger; trips are paid for in credits."},
+    {"name": "terms", "description": "The terms and conditions, versioned by when each takes effect: the one in force now or at any time, and the history. No sign-in needed."},
     {"name": "webhooks", "description": "Calls from outside services, authenticated by their signature rather than a bearer token: Resend announcing a received email."},
     {"name": "meta", "description": "Service health and metadata."},
     # --- admin (service-token only); one section per area ---
@@ -59,6 +61,7 @@ TAGS_METADATA = [
     {"name": "admin/trips", "description": "[admin] Browse every trip (paginated), with owner and member count."},
     {"name": "admin/notifications", "description": "[admin] Send a notification to specific people by id or email."},
     {"name": "admin/credits", "description": "[admin] Grant credits to a person and read their ledger."},
+    {"name": "admin/terms", "description": "[admin] Publish terms and conditions versions, and edit or withdraw ones not yet in force."},
     {"name": "admin/announcements", "description": "[admin] Broadcast messages that fan out into every user's inbox."},
     {"name": "admin/app-releases", "description": "[admin] The app's store releases and their notes, and per platform the oldest version still served."},
     {"name": "admin/areas", "description": "[admin] Curate the area taxonomy — create, edit, delete."},
@@ -89,6 +92,9 @@ async def upgrade_required(request: Request, exc: UpgradeRequired) -> JSONRespon
         status_code=status.HTTP_426_UPGRADE_REQUIRED,
     )
 
+
+app.middleware("http")(terms.terms_cors)  # CORS on the public /terms only
+
 app.include_router(auth.router)
 app.include_router(app_links.router)  # links that open the apps
 app.include_router(users.router)
@@ -101,6 +107,7 @@ app.include_router(received_images.router)  # user-facing POST /received/images/
 app.include_router(notifications.router)
 app.include_router(pricing.router)
 app.include_router(credits.router)
+app.include_router(terms.router)  # public, no sign-in
 app.include_router(webhooks.router)  # signature-checked, no bearer token
 # Everything privileged lives under /admin/* (management endpoints + the
 # announcements and received-mail/images routers, included inside admin.router).

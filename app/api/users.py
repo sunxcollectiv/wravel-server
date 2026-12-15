@@ -10,12 +10,13 @@ from app.models import User
 from app.schemas import (
     AccountDeletionEligibility,
     AccountDeletionRequest,
+    TermsVersionRead,
     UserPrivateRead,
     UserRead,
     UserUpdate,
 )
 from app.security import verify_password
-from app.services import account_deletion
+from app.services import account_deletion, terms
 from app.services.account_deletion import AccountDeletionBlocked
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -39,6 +40,20 @@ def update_me(payload: UserUpdate, user: CurrentUser, session: SessionDep) -> Us
     session.commit()
     return user
 
+
+
+@router.get("/me/terms", response_model=TermsVersionRead)
+def read_my_terms(user: CurrentUser, session: SessionDep) -> TermsVersionRead:
+    """The terms and conditions the signed-in account agreed to: the version
+    in force when it was created. 404 if it was created before there were
+    any. GET /terms gives the current ones, to tell whether they've changed
+    since."""
+    version = terms.agreed_by(session, user)
+    if version is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "No terms were in force when this account was created"
+        )
+    return TermsVersionRead.model_validate(version)
 
 def delete_account(session: Session, user: User, now: datetime) -> None:
     """Delete the account and commit, or 409 with the trips still in the way,

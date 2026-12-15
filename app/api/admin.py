@@ -17,7 +17,15 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
-from app.api import announcements, app_releases, areas, places, received_images, received_mail
+from app.api import (
+    announcements,
+    app_releases,
+    areas,
+    places,
+    received_images,
+    received_mail,
+    terms,
+)
 from app.api.credits import DEFAULT_PAGE, PageCursor, PageLimit, read_statement
 from app.api.deps import Now, SessionDep
 from app.api.users import delete_account
@@ -313,3 +321,4 @@ router.include_router(received_mail.router)
 router.include_router(received_images.admin_router)
 router.include_router(areas.admin_router)
 router.include_router(places.admin_router)
+router.include_router(terms.admin_router)

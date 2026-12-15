@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -96,6 +96,9 @@ def register(
         for name, value in fields.items():
             setattr(user, name, value)
         user.password_hash = hash_password(payload.password)
+        # Whoever registers now is the one creating the account, agreeing to
+        # the terms in force now (app/services/terms.py), as a new one would.
+        user.created_at = func.now()
     return _send_code(session, user, mailer, now)
 
 
