@@ -575,6 +575,15 @@ console, through `/admin/places/{place_id}/photos` and
 - The apps need no change. A place's `cover_photo` carries our cover when one
   is picked and Google's otherwise, and its `source` (`wravel` or `google`)
   says which. Ours may be cached on the device; Google's may not.
+- To see where a photo of our own saves the most, list places with
+  `GET /admin/places?sort=usage&cover=google`: the ones still showing Google's
+  billed photo, with the most people on trips that haven't ended first. Each
+  place in that list carries its `usage` (trips and people, in all and on
+  trips still to end). Nothing is logged for this; it is counted from the
+  trips as they stand. `cover` also takes `wravel` and `none`.
+- The same list filters by `category` (the values in use come from
+  `GET /admin/places/categories`), `area_id`, `has_area` and `google_linked`,
+  and its `X-Total-Count` header says how many places match in all.
 - Deleting a photo removes the image and its URL stops working, which is how
   a photo is taken down if its owner asks.
 

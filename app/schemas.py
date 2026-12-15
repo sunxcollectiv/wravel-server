@@ -585,6 +585,24 @@ class PlaceRead(ReadModel):
         return self
 
 
+
+class PlaceUsage(BaseModel):
+    """How much a place is used, counted from the trips as they stand. An
+    active trip is one that hasn't ended yet."""
+
+    trip_count: int = 0
+    # People across those trips; someone on two of them counts twice.
+    member_count: int = 0
+    active_trip_count: int = 0
+    active_member_count: int = 0
+
+
+class AdminPlaceRead(PlaceRead):
+    """A place as the management console lists it: with how much it is used."""
+
+    usage: PlaceUsage = PlaceUsage()
+
+
 class PlacesRefreshRequest(BaseModel):
     """The ids the itinerary flagged as stale (its `stale_place_ids`)."""
 

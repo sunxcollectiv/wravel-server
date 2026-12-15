@@ -504,3 +504,190 @@ def test_merging_places_that_have_the_same_file_keeps_one_copy(
     # The keeper had no cover, so its copy of the duplicate's cover becomes it.
     assert _photo_ids(client, admin, place.id) == [(kept["id"], True)]
     assert client.get(f"/place-photos/{twin['id']}/content").status_code == 404
+
+
+# --- which places to give a photo first ---
+
+
+def _on_a_trip(client, headers, trip, place, title="Stop"):
+    item = client.post(
+        f"/trips/{trip['id']}/items",
+        json={"kind": "activity", "title": title, "place_id": str(place.id),
+              "starts_at": f"{trip['start_date']}T12:00:00"},
+        headers=headers,
+    )  # fmt: skip
+    assert item.status_code == 201, item.text
+
+
+def _listed(client, admin, **params) -> list[dict]:
+    listed = client.get("/admin/places", params=params, headers=admin)
+    assert listed.status_code == 200, listed.text
+    return listed.json()
+
+
+def test_the_admin_list_counts_how_much_a_place_is_used(
+    client, admin, session, place, make_user, make_trip, add_member, clock
+):
+    sun, amy, bo = make_user("sun"), make_user("amy"), make_user("bo")
+    unused = Place(name="Nobody goes here")
+    session.add(unused)
+    session.commit()
+    past = make_trip(sun, start_date="2026-04-09", end_date="2026-04-15")
+    coming = make_trip(sun, start_date="2026-12-01", end_date="2026-12-09")
+    add_member(coming["id"], sun, amy)
+    add_member(coming["id"], sun, bo)
+    _on_a_trip(client, sun, past, place)
+    _on_a_trip(client, sun, coming, place)
+    _on_a_trip(client, sun, coming, place, title="Again")  # twice on a trip is one trip
+
+    usage = {p["name"]: p["usage"] for p in _listed(client, admin)}
+
+    assert usage[place.name] == {
+        "trip_count": 2,
+        "member_count": 4,  # Sun on both, Amy and Bo on one
+        "active_trip_count": 1,
+        "active_member_count": 3,
+    }
+    assert usage[unused.name] == {
+        "trip_count": 0, "member_count": 0, "active_trip_count": 0, "active_member_count": 0
+    }  # fmt: skip
+
+    # A trip still counts on its last day, and not the day after.
+    clock.now = datetime(2026, 12, 9, 23, tzinfo=UTC)
+    assert _listed(client, admin, q="Katz")[0]["usage"]["active_trip_count"] == 1
+    clock.now = datetime(2026, 12, 10, 1, tzinfo=UTC)
+    assert _listed(client, admin, q="Katz")[0]["usage"]["active_trip_count"] == 0
+
+
+def test_the_admin_list_sorts_by_use(client, admin, session, place, make_user, make_trip, add_member):
+    sun, amy = make_user("sun"), make_user("amy")
+    busy, old, unused = Place(name="Zebra Bar"), Place(name="Old Haunt"), Place(name="Aardvark")
+    session.add_all([busy, old, unused])
+    session.commit()
+    past = make_trip(sun, start_date="2026-04-09", end_date="2026-04-15")
+    add_member(past["id"], sun, amy)
+    coming = make_trip(sun, start_date="2026-12-01", end_date="2026-12-09")
+    solo = make_trip(sun, start_date="2026-12-20", end_date="2026-12-22")
+    add_member(coming["id"], sun, amy)
+    _on_a_trip(client, sun, coming, busy)  # 2 people, trip to come
+    _on_a_trip(client, sun, solo, place)  # 1 person, trip to come
+    _on_a_trip(client, sun, past, old)  # 2 people, but the trip is over
+
+    by_use = [p["name"] for p in _listed(client, admin, sort="usage")]
+    by_name = [p["name"] for p in _listed(client, admin)]
+
+    assert by_use == ["Zebra Bar", "Katz's Delicatessen", "Old Haunt", "Aardvark"]
+    assert by_name == ["Aardvark", "Katz's Delicatessen", "Old Haunt", "Zebra Bar"]
+    assert [p["name"] for p in _listed(client, admin, sort="usage", limit=2, offset=1)] == by_use[1:3]
+    assert client.get("/admin/places", params={"sort": "luck"}, headers=admin).status_code == 422
+
+
+def test_the_admin_list_filters_by_whose_cover_shows(client, admin, session, place, add_photo):
+    google = Place(name="Has Google's", google_data={"photos": [{"name": "places/x/photos/a"}]})
+    both = Place(name="Has both", google_data={"photos": [{"name": "places/y/photos/b"}]})
+    empty = Place(name="Photo list is empty", google_data={"photos": []})
+    session.add_all([google, both, empty])
+    session.commit()
+    for covered in (place, both):
+        photo = add_photo(to=covered.id).json()
+        set_cover(client, admin, covered.id, photo["id"])
+    add_photo(image_bytes(color="navy"), to=google.id)  # added, but not picked
+
+    def names(cover):
+        return sorted(p["name"] for p in _listed(client, admin, cover=cover))
+
+    assert names("wravel") == ["Has both", "Katz's Delicatessen"]
+    assert names("google") == ["Has Google's"]
+    assert names("none") == ["Photo list is empty"]
+    assert client.get("/admin/places", params={"cover": "ours"}, headers=admin).status_code == 422
+    # What the filter says is what each place is sent with.
+    for cover, source in (("wravel", "wravel"), ("none", None)):
+        for listed in _listed(client, admin, cover=cover):
+            assert (listed["cover_photo"] or {}).get("source") == source
+
+
+def test_a_leg_of_a_journey_and_a_days_place_count_as_use(session, place, make_user, make_trip, client, admin):
+    from app.models import TripDay
+
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    day = session.get(TripDay, (uuid.UUID(trip["id"]), datetime(2026, 4, 10).date()))
+    day.place_id = place.id
+    session.commit()
+
+    assert _listed(client, admin, q="Katz")[0]["usage"]["trip_count"] == 1
+
+
+def test_apps_are_not_sent_usage(client, place, make_user):
+    sun = make_user("sun")
+
+    assert "usage" not in client.get(f"/places/{place.id}", headers=sun).json()
+
+
+def test_the_admin_list_filters(client, admin, session, place):
+    from app.models import Area
+
+    bangkok, phuket = Area(name="Bangkok"), Area(name="Phuket")
+    session.add_all([bangkok, phuket])
+    session.flush()
+    session.add_all(
+        [
+            Place(name="Hotel A", category="hotel", area_id=bangkok.id, google_place_id="g-a"),
+            Place(name="Hotel B", category="hotel", area_id=phuket.id),
+            Place(name="Cafe C", category="cafe", area_id=bangkok.id, google_place_id="g-c"),
+            Place(name="Cafeteria D", category="cafeteria"),
+        ]
+    )
+    session.commit()  # and Katz's: no category, no area, not linked
+
+    def names(**params):
+        return [p["name"] for p in _listed(client, admin, **params)]
+
+    assert names(category="hotel") == ["Hotel A", "Hotel B"]
+    assert names(category="cafe") == ["Cafe C"]  # exactly, not "cafeteria" too
+    assert names(category="Hotel") == []
+    assert names(area_id=str(bangkok.id)) == ["Cafe C", "Hotel A"]
+    assert names(area_id=str(uuid.uuid4())) == []
+    assert names(has_area="false") == ["Cafeteria D", "Katz's Delicatessen"]
+    assert names(has_area="true") == ["Cafe C", "Hotel A", "Hotel B"]
+    assert names(google_linked="true") == ["Cafe C", "Hotel A"]
+    assert names(google_linked="false") == ["Cafeteria D", "Hotel B", "Katz's Delicatessen"]
+
+    # Together, a place must pass them all.
+    assert names(category="hotel", area_id=str(bangkok.id)) == ["Hotel A"]
+    assert names(q="hotel", google_linked="false") == ["Hotel B"]
+    assert names(category="hotel", cover="none", has_area="true", sort="usage") == ["Hotel A", "Hotel B"]
+    assert names(area_id=str(bangkok.id), has_area="false") == []
+
+    for bad in ({"area_id": "bangkok"}, {"has_area": "maybe"}, {"category": "x" * 61}):
+        assert client.get("/admin/places", params=bad, headers=admin).status_code == 422
+
+
+def test_the_admin_list_says_how_many_match_in_all(client, admin, session, place):
+    session.add_all([Place(name=f"Hotel {n}", category="hotel") for n in range(5)])
+    session.commit()
+
+    def total(**params):
+        listed = client.get("/admin/places", params=params, headers=admin)
+        return int(listed.headers["x-total-count"]), len(listed.json())
+
+    assert total() == (6, 6)
+    assert total(limit=2) == (6, 2)
+    assert total(limit=2, offset=4, category="hotel") == (5, 1)
+    assert total(offset=50) == (6, 0)
+    assert total(q="nothing like this") == (0, 0)
+    assert total(sort="usage", cover="none", limit=1) == (6, 1)
+
+
+def test_the_categories_places_have(client, admin, session, place, make_user):
+    session.add_all(
+        [Place(name="A", category="hotel"), Place(name="B", category="airport"),
+         Place(name="C", category="hotel")]
+    )  # fmt: skip
+    session.commit()  # Katz's has no category
+
+    listed = client.get("/admin/places/categories", headers=admin)
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == ["airport", "hotel"]
+    assert client.get("/admin/places/categories", headers=make_user("sun")).status_code == 403

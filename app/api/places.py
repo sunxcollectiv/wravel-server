@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -16,14 +16,16 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import Text, case, cast, func, or_, select
+from sqlalchemy import Text, case, cast, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload, undefer
 
 from app import api_versions
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, Now, SessionDep
 from app.models import Area, Place, PlacePhoto, PlacePhotoSource, User
 from app.schemas import (
+    AdminPlaceRead,
     PlaceCoverPhotoSet,
     PlaceCreate,
     PlacePhotoRead,
@@ -32,6 +34,7 @@ from app.schemas import (
     PlacesRefreshRequest,
     PlacesRefreshResponse,
     PlaceUpdate,
+    PlaceUsage,
 )
 from app.services.google_places import (
     GooglePlaceNotFound,
@@ -45,6 +48,7 @@ from app.services.google_places import (
     place_needs_refresh,
 )
 from app.services.place_languages import ENGLISH
+from app.services.place_usage import place_usage
 from app.services.place_photos import (
     MAX_UPLOAD_BYTES,
     STORED_CONTENT_TYPE,
@@ -219,31 +223,102 @@ def refresh_places(
     )
 
 
-@admin_router.get("", response_model=list[PlaceRead], summary="[admin] List places")
+@admin_router.get("", response_model=list[AdminPlaceRead], summary="[admin] List places")
 def list_places(
     session: SessionDep,
+    now: Now,
+    response: Response,
     q: str | None = None,
+    category: Annotated[str | None, Query(max_length=60)] = None,
+    area_id: uuid.UUID | None = None,
+    has_area: bool | None = None,
+    cover: Literal["wravel", "google", "none"] | None = None,
+    google_linked: bool | None = None,
+    sort: Literal["name", "usage"] = "name",
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[Place]:
-    """List saved places alphabetically by name. Optional `q` filters by name,
-    in any language we have it in (case-insensitive substring); paged with
-    `limit`/`offset`."""
-    query = (
-        select(Place)
-        .options(selectinload(Place.area))
-        .order_by(Place.name, Place.id)
-        .limit(limit)
-        .offset(offset)
-    )
+    """List saved places, each with its `usage`: the trips it is on and the
+    people on them. Paged with `limit`/`offset`; the `X-Total-Count` header is
+    how many places match in all, whatever the page.
+
+    Filters, all optional, all of which a place must pass:
+    - `q`: its name contains this, in any language we have it in
+      (case-insensitive).
+    - `category`: its category is exactly this (see GET /admin/places/categories).
+    - `area_id`: it sits in this area. An unknown area matches nothing.
+    - `has_area`: whether it is linked to an area at all.
+    - `google_linked`: whether it has a Google place id.
+    - `cover`: whose photo it shows, as `cover_photo.source` says: `wravel` (a
+      cover of ours is picked), `google` (none of ours, and Google gave it a
+      photo: the billed one, so these are the places a photo of our own saves
+      on) or `none`. This goes by the data we hold, not by whether a Google
+      key is configured on this server.
+
+    `sort` is `name` (alphabetical, the default) or `usage`: most people on
+    trips that haven't ended first, then most people on any trip."""
+    conditions = []
     if q:
-        query = query.where(
+        conditions.append(
             or_(
                 Place.name.icontains(q, autoescape=True),
                 cast(Place.names, Text).icontains(q, autoescape=True),
             )
         )
-    return list(session.scalars(query))
+    if category is not None:
+        conditions.append(Place.category == category)
+    if area_id is not None:
+        conditions.append(Place.area_id == area_id)
+    if has_area is not None:
+        conditions.append(Place.area_id.is_not(None) if has_area else Place.area_id.is_(None))
+    if google_linked is not None:
+        linked = Place.google_place_id.is_not(None)
+        conditions.append(linked if google_linked else ~linked)
+    if cover is not None:
+        ours = exists().where(PlacePhoto.place_id == Place.id, PlacePhoto.is_cover)
+        googles = func.coalesce(
+            func.jsonb_path_exists(Place.google_data, cast("$.photos[0].name", JSONPATH)), False
+        )
+        conditions.append(
+            {"wravel": ours, "google": ~ours & googles, "none": ~ours & ~googles}[cover]
+        )
+
+    total = session.scalar(select(func.count()).select_from(Place).where(*conditions))
+    response.headers["X-Total-Count"] = str(total)
+
+    usage = place_usage(now.date())
+    counts = [func.coalesce(usage.c[name], 0).label(name) for name in PlaceUsage.model_fields]
+    query = (
+        select(Place, *counts)
+        .outerjoin(usage, usage.c.place_id == Place.id)
+        .where(*conditions)
+        .options(selectinload(Place.area))
+        .limit(limit)
+        .offset(offset)
+    )
+    if sort == "usage":
+        query = query.order_by(
+            counts[3].desc(), counts[1].desc(), counts[0].desc(), Place.name, Place.id
+        )
+    else:
+        query = query.order_by(Place.name, Place.id)
+    places = []
+    for place, *values in session.execute(query):
+        place.usage = PlaceUsage(**dict(zip(PlaceUsage.model_fields, values, strict=True)))
+        places.append(place)
+    return places
+
+
+@admin_router.get(
+    "/categories", response_model=list[str], summary="[admin] Categories places have"
+)
+def list_place_categories(session: SessionDep) -> list[str]:
+    """Every category a saved place has, sorted, for filtering the list by."""
+    return list(
+        session.scalars(
+            select(Place.category).where(Place.category.is_not(None)).distinct().order_by(Place.category)
+        )
+    )
 
 
 @router.get("/airports", response_model=list[PlaceRead])
