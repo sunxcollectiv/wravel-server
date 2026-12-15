@@ -738,6 +738,11 @@ class TripRead(ReadModel):
     # That rate table's key: GET /pricing/schedule?key=... gives its brackets,
     # for pricing an edit locally. New trips get the current one.
     price_schedule: str
+    # The last chance to change the trip: 24h into day 1, read in the zone the
+    # trip starts in (UTC-12 if it has none). Refunds stop here too. Moves only
+    # when the dates, or the zones or place of the first or last day, change.
+    # In a trip list entry it is the lead trip's own, like price_cents.
+    locks_at: datetime
     # Resolved from the stored area_ids, in order; ids that no longer match an
     # area are dropped (and pruned from storage) so none surface as blanks.
     areas: list[AreaRead] = Field(default_factory=list)

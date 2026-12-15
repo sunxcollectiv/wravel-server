@@ -2,6 +2,8 @@
 window, and where credits come from. Rates are pinned in test_pricing.py;
 here a 7-day trip is $8.00 (800) and a sixth person on it is $1.40 (140)."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from app.config import get_settings
@@ -321,6 +323,23 @@ def test_a_refused_edit_leaves_the_trip_untouched(client, make_user, make_trip, 
 
     # Free edits by the broke organizer still go through.
     assert client.patch(url, json={"title": "Same Japan"}, headers=broke).status_code == 200
+
+
+def test_refunds_stop_when_the_trip_locks_in_its_own_zone(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    # Day 1 starts at 15:00 UTC on 30 November in Tokyo, so the lock (and the
+    # last refund) is 15:00 UTC on 1 December, not midnight UTC on the 2nd.
+    trip = make_trip(sun, **{**FUTURE_TRIP, "timezone": "Asia/Tokyo"})
+    url = f"/trips/{trip['id']}"
+    assert trip["locks_at"] == "2026-12-01T15:00:00Z"
+
+    clock.now = datetime(2026, 12, 1, 14, 59, tzinfo=UTC)
+    assert client.patch(url, json={"end_date": "2026-12-06"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 720
+
+    clock.now = datetime(2026, 12, 1, 15, tzinfo=UTC)
+    assert client.patch(url, json={"end_date": "2026-12-05"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 720  # nothing back
 
 
 def test_shrinking_refunds_until_a_day_after_the_start(client, make_user, make_trip, credits_of, clock):

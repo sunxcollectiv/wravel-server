@@ -486,8 +486,13 @@ JAPAN_TRIP = {
     "end_date": "2026-04-15",
 }
 # JAPAN_TRIP is long over; this one is a month out, so refunds are still on.
-FUTURE_TRIP = {"title": "Lisbon", "start_date": "2026-12-01", "end_date": "2026-12-07"}
-CUTOFF = datetime(2026, 12, 2, tzinfo=UTC)  # 24h after Lisbon starts (UTC midnight)
+FUTURE_TRIP = {
+    "title": "Lisbon",
+    "start_date": "2026-12-01",
+    "end_date": "2026-12-07",
+    "timezone": "Europe/Lisbon",
+}
+CUTOFF = datetime(2026, 12, 2, tzinfo=UTC)  # when Lisbon locks: 24h in (UTC+0 in winter)
 
 
 @pytest.fixture

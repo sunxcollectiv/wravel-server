@@ -9,9 +9,9 @@ refunded to the trip's owner, whoever paid (so a co-organizer who chipped in
 a dollar doesn't walk off with the whole refund when the trip is cancelled;
 squaring that up between them is theirs to do, for now). Each refund row
 still records which charge it draws down, most recent first, so who paid
-what and how much of it came back is always on record. Refunds stop at the
-cutoff, 24h after the trip starts; after that, cutting a trip down is free
-but gives nothing back.
+what and how much of it came back is always on record. Refunds stop when
+the trip locks (24h into day 1, in its own zone; see app.services.trip_lock);
+after that, cutting a trip down is free but gives nothing back.
 
 Nothing here commits; the caller owns the transaction. Every row is appended
 to its user's chain (see CreditEntry), which carries the running balance, so
@@ -28,7 +28,7 @@ import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
@@ -38,13 +38,12 @@ from app.config import get_settings
 from app.models import CreditEntry, CreditEntryKind, Trip, TripMember, User
 from app.security import canonical_email, email_hash
 from app.services.pricing import Quote, quote, trip_days
+from app.services.trip_lock import trip_lock
 
 if TYPE_CHECKING:
     from app.services.purchases import Purchase
 
 logger = logging.getLogger(__name__)
-
-REFUND_GRACE = timedelta(hours=24)
 
 # What every new account starts with; 0 for nothing.
 WELCOME_CREDITS_CENTS = 2000
@@ -95,8 +94,10 @@ class Settlement:
 
 
 def refund_cutoff(trip: Trip) -> datetime:
-    """Trips carry no timezone, so the day starts at UTC midnight."""
-    return datetime.combine(trip.start_date, time.min, tzinfo=UTC) + REFUND_GRACE
+    """When the trip locks (app.services.trip_lock), worked out from the trip
+    as it stands in the session, so an edit is judged by where it leaves the
+    trip, as the price is."""
+    return trip_lock(trip).locks_at
 
 
 def refund_window_open(trip: Trip, now: datetime) -> bool:

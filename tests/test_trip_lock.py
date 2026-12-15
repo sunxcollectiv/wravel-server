@@ -11,8 +11,18 @@ from app.services.trip_lock import LATEST_ZONE, TripStage, trip_lock
 
 
 def _lock(session, trip):
+    """The lock worked out afresh, after checking the stored copy agrees."""
     session.expire_all()
-    return trip_lock(session.get(Trip, uuid.UUID(trip["id"])))
+    row = session.get(Trip, uuid.UUID(trip["id"]))
+    lock = trip_lock(row)
+    assert row.locks_at == lock.locks_at
+    return lock
+
+
+def _locks_at(client, trip, headers):
+    response = client.get(f"/trips/{trip['id']}", headers=headers)
+    assert response.status_code == 200, response.text
+    return datetime.fromisoformat(response.json()["locks_at"])
 
 
 def _add_item(client, trip, headers, **fields):
@@ -64,11 +74,22 @@ def test_an_empty_trip_with_no_zone_waits_for_the_last_zone_on_earth(
     assert (lock.start_timezone, lock.end_timezone) == (LATEST_ZONE, LATEST_ZONE)
 
 
-def test_items_without_a_zone_say_nothing(client, session, make_user, make_trip):
+def test_items_never_move_the_lock(client, session, make_user, make_trip):
     sun = make_user("sun")
     trip = make_trip(sun)
     _add_item(client, trip, sun)
-    assert _lock(session, trip).start_timezone == LATEST_ZONE
+    _add_item(
+        client,
+        trip,
+        sun,
+        kind="transit",
+        starts_at="2026-04-09T10:00:00",
+        start_timezone="Asia/Tokyo",
+        ends_at="2026-04-15T22:00:00",
+        end_timezone="Pacific/Honolulu",
+    )
+    lock = _lock(session, trip)
+    assert (lock.start_timezone, lock.end_timezone) == (LATEST_ZONE, LATEST_ZONE)
 
 
 def test_the_day_place_stands_in_for_a_missing_zone(
@@ -91,26 +112,44 @@ def test_the_day_place_stands_in_for_a_missing_zone(
     assert lock.end_timezone == LATEST_ZONE  # the last day has no place
 
 
-def test_zoned_items_stand_in_when_the_days_say_nothing(
-    client, session, make_user, make_trip
+def test_a_new_zone_on_the_place_moves_the_lock(
+    client, session, make_user, admin, make_trip
 ):
     sun = make_user("sun")
     trip = make_trip(sun)
-    _add_item(client, trip, sun, starts_at="2026-04-12T09:00:00", start_timezone="Asia/Seoul")
-    # A flight: the first item, and the last one to end, landing in Honolulu.
-    _add_item(
-        client,
-        trip,
-        sun,
-        kind="transit",
-        starts_at="2026-04-09T10:00:00",
-        start_timezone="Asia/Tokyo",
-        ends_at="2026-04-14T22:00:00",
-        end_timezone="Pacific/Honolulu",
+    place = client.post("/places", json={"google_place_id": "g-paris"}, headers=sun).json()
+    url = f"/trips/{trip['id']}/days/2026-04-09"
+    assert client.patch(url, json={"place_id": place["id"]}, headers=sun).status_code == 200
+    assert _lock(session, trip).start_timezone == LATEST_ZONE
+
+    patched = client.patch(
+        f"/admin/places/{place['id']}", json={"timezone": "Europe/Paris"}, headers=admin
     )
-    lock = _lock(session, trip)
-    assert (lock.start_timezone, lock.end_timezone) == ("Asia/Tokyo", "Pacific/Honolulu")
-    assert lock.ends_at == datetime(2026, 4, 16, 10, tzinfo=UTC)  # HST is UTC-10
+    assert patched.status_code == 200, patched.text
+    assert _locks_at(client, trip, sun) == datetime(2026, 4, 9, 22, tzinfo=UTC)
+    assert _lock(session, trip).start_timezone == "Europe/Paris"
+
+
+def test_locks_at_follows_the_dates_and_day_one(client, session, make_user, make_trip):
+    sun = make_user("sun")
+    trip = make_trip(sun, timezone="Asia/Tokyo")
+    url = f"/trips/{trip['id']}"
+    assert datetime.fromisoformat(trip["locks_at"]) == datetime(2026, 4, 9, 15, tzinfo=UTC)
+
+    moved = client.patch(url, json={"start_date": "2026-04-11"}, headers=sun)
+    assert moved.status_code == 200, moved.text
+    assert datetime.fromisoformat(moved.json()["locks_at"]) == datetime(
+        2026, 4, 11, 15, tzinfo=UTC
+    )
+
+    zones = {"timezones": ["Europe/London"]}
+    assert client.patch(f"{url}/days/2026-04-11", json=zones, headers=sun).status_code == 200
+    assert _locks_at(client, trip, sun) == datetime(2026, 4, 11, 23, tzinfo=UTC)  # BST
+    # A day in the middle doesn't count.
+    zones = {"timezones": ["America/New_York"]}
+    assert client.patch(f"{url}/days/2026-04-12", json=zones, headers=sun).status_code == 200
+    assert _locks_at(client, trip, sun) == datetime(2026, 4, 11, 23, tzinfo=UTC)
+    _lock(session, trip)
 
 
 def test_a_short_trip_never_locks_after_it_ends(client, session, make_user, make_trip):

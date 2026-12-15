@@ -98,6 +98,10 @@ class Trip(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     price_schedule: Mapped[str] = mapped_column(
         String(16), default=CURRENT_SCHEDULE, server_default=CURRENT_SCHEDULE
     )
+    # 24h into day 1, read in the trip's own zone: the last chance to change
+    # the trip, and when refunds stop. Derived from the dates and end days on
+    # every flush (app.services.trip_lock); nothing writes it directly.
+    locks_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
     owner: Mapped[User] = relationship()
     group: Mapped[TripGroup | None] = relationship(back_populates="trips")
