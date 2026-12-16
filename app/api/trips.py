@@ -50,6 +50,7 @@ from app.services.item_visibility import is_theirs, present_item, visible_items_
 from app.services.itinerary import build_itinerary
 from app.services.trip_days import sync_trip_days
 from app.services.trip_groups import group_links, my_cluster, split_primary
+from app.services.trip_matching import fits, fits_dates, item_stretch
 from app.services.trip_notifications import (
     TripSnapshot,
     notify_ownership_transferred,
@@ -386,7 +387,8 @@ def update_trip(
     changes.pop("notify_members", None)
     changes.pop("expected_price_cents", None)
     before = TripSnapshot.of(trip) if payload.notify_members else None
-    _resolve_dates(trip, changes)
+    start, end = _resolve_dates(trip, changes)
+    _check_no_items_left_out(session, trip, user, start, end)
     with session.begin_nested():
         for field, value in changes.items():
             setattr(trip, field, value)
@@ -402,6 +404,42 @@ def update_trip(
     session.commit()
     attach_areas(session, [trip])
     return trip
+
+
+def _check_no_items_left_out(
+    session: SessionDep, trip: Trip, user: User, start: date, end: date
+) -> None:
+    """409 if new dates would leave items behind: every item must fit its
+    trip's dates (app.services.trip_matching), or a trip could be moved off
+    the days it was used for. Only items the move itself pushes out count;
+    one already outside from before the rule doesn't block it. The caller is
+    told which, by id, of those they can see, and how many more they can't
+    (others' private plans), so they can move or delete them first."""
+    if (start, end) == (trip.start_date, trip.end_date):
+        return
+    left_out = [
+        item
+        for item in trip.items
+        if fits(trip, item_stretch(item))
+        and not fits_dates(start, end, item_stretch(item))
+    ]
+    if not left_out:
+        return
+    member = viewer(session, trip, user)
+    shown = [
+        item
+        for item in left_out
+        if item.visibility is not TripItemVisibility.PRIVATE or is_theirs(item, member.id)
+    ]
+    shown.sort(key=lambda item: (item.starts_at, str(item.id)))
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        {
+            "message": "Items would fall outside the trip's new dates",
+            "item_ids": [str(item.id) for item in shown],
+            "hidden_count": len(left_out) - len(shown),
+        },
+    )
 
 
 def _resolve_dates(trip: Trip, changes: dict[str, object]) -> tuple[date, date]:

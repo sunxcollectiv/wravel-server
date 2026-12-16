@@ -268,8 +268,10 @@ def test_itinerary_marks_an_empty_day_between_trips_as_a_gap(client, make_user, 
     earlier = _extend(client, sun, early, start_date="2026-04-04", end_date="2026-04-06").json()
     assert client.delete(f"/trips/{early['id']}", headers=sun).status_code == 204
 
-    # Something planned on a day no trip covers keeps that day out of the gap.
-    _add(client, sun, japan, "Ferry", "2026-04-08T09:00:00")
+    # Something planned on a day no trip covers keeps that day out of the gap:
+    # only transit can be, landing late the evening before a trip.
+    _add(client, sun, japan, "Ferry", "2026-04-08T19:00:00", kind="transit",
+         ends_at="2026-04-08T22:00:00")
 
     days = {day["date"]: day for day in _itinerary(client, sun, japan)["days"]}
     assert days["2026-04-06"]["trip_id"] == earlier["id"]

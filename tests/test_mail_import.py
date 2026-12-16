@@ -271,11 +271,24 @@ AGENT_ITINERARY = Extraction(
 )
 
 
+def test_a_booking_that_runs_past_the_trip_is_not_placed(
+    client, make_user, admin, make_trip, resend, mail_extractor
+):
+    sun = make_user("sun")
+    trip = make_trip(sun)  # 04-09 .. 04-15: the last stay checks out on the 16th
+    _make_extracted(client, admin, resend, mail_extractor, "re_l6", "sun@example.com", AGENT_ITINERARY)
+
+    body = client.post("/admin/received/mail/import/re_l6", headers=admin).json()
+    assert (body["outcome"], body["item_count"]) == ("no_match", 0)
+    # None of it, not the two stays that would have fit.
+    assert client.get(f"/trips/{trip['id']}/items", headers=sun).json() == []
+
+
 def test_import_agent_itinerary_splits_into_one_item_per_stay(
     client, make_user, admin, make_trip, resend, mail_extractor
 ):
     sun = make_user("sun")
-    trip = make_trip(sun)  # 04-09 .. 04-15: overlaps the whole itinerary
+    trip = make_trip(sun, end_date="2026-04-16")  # takes the whole itinerary
     _make_extracted(client, admin, resend, mail_extractor, "re_l5", "sun@example.com", AGENT_ITINERARY)
 
     body = client.post("/admin/received/mail/import/re_l5", headers=admin).json()

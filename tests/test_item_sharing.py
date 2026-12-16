@@ -193,10 +193,10 @@ def test_closed_transit_tells_the_trip_who_leaves_and_arrives_where(client, wedd
         notes="Seat 12A",
         confirmation_number="PNR123",
         segments=[
-            {"starts_at": "2026-04-16T10:00:00", "ends_at": "2026-04-16T12:30:00",
+            {"starts_at": "2026-04-15T10:00:00", "ends_at": "2026-04-15T12:30:00",
              "place_id": tokyo["id"], "end_place_id": seoul["id"],
              "carrier": "KE", "flight_number": "KE2102", "transit_mode": "flight"},
-            {"starts_at": "2026-04-16T15:00:00", "ends_at": "2026-04-16T23:00:00",
+            {"starts_at": "2026-04-15T15:00:00", "ends_at": "2026-04-15T23:00:00",
              "place_id": seoul["id"], "end_place_id": la["id"], "carrier": "KE",
              "flight_number": "KE17", "transit_mode": "flight"},
         ],
@@ -208,7 +208,7 @@ def test_closed_transit_tells_the_trip_who_leaves_and_arrives_where(client, wedd
         [seen] = client.get(f"{url}/items", headers=headers).json()
         assert seen["redacted"] is True
         assert (seen["title"], seen["starts_at"], seen["ends_at"]) == (
-            "Flight home", "2026-04-16T10:00:00", "2026-04-16T23:00:00"
+            "Flight home", "2026-04-15T10:00:00", "2026-04-15T23:00:00"
         )
         assert (seen["area"]["name"], seen["end_area"]["name"]) == ("Tokyo", "Los Angeles")
         assert _rsvps(seen) == {"sean@example.com": None}
@@ -393,7 +393,7 @@ def test_closed_lodging_hides_its_stay_details(client, wedding):
         participants=["sun"],
         kind="lodging",
         title="Hotel",
-        ends_at="2026-04-20T11:00:00",
+        ends_at="2026-04-15T11:00:00",
         visibility="closed",
         booking_number="AGENCY-1",
         lodging={"phone": "+1 555 0100"},

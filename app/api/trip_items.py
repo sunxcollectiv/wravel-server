@@ -51,7 +51,7 @@ from app.services.item_visibility import (
 )
 from app.services.timekeeping import to_local, to_utc
 from app.services.trip_groups import my_cluster
-from app.services.trip_matching import Stretch, match_trip
+from app.services.trip_matching import Stretch, fits, match_trip, stretch_of
 
 router = APIRouter(prefix="/trips/{trip_id}/items", tags=["trip items"])
 
@@ -60,6 +60,30 @@ NOT_NULLABLE = ("kind", "visibility", "tags", "starts_at")
 
 def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail)
+
+
+class OutsideTripDates(HTTPException):
+    """422: the item doesn't fit its trip's dates (see app.services.trip_matching).
+    Its own type so an import can tell it from other refusals."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "the item falls outside the trip's dates; change the trip's dates first",
+        )
+
+
+def _check_in_trip(
+    trip: Trip,
+    kind: TripItemKind,
+    transit_mode: TransitMode | None,
+    starts_at: datetime,
+    ends_at: datetime | None,
+) -> None:
+    """422 unless the item fits the trip's dates: only transit may reach past
+    them, by its grace windows. Checked on the settled local times."""
+    if not fits(trip, stretch_of(kind, transit_mode, starts_at, ends_at)):
+        raise OutsideTripDates()
 
 
 def _check_named(title: str | None, place_id: uuid.UUID | None) -> None:
@@ -461,6 +485,9 @@ def build_trip_item(
         segments = []
     _check_named(values["title"], values["place_id"])
     _check_stay(payload.kind, values["starts_at"], values["ends_at"])
+    _check_in_trip(
+        trip, payload.kind, values.get("transit_mode"), values["starts_at"], values["ends_at"]
+    )
     item = TripItem(**values, trip_id=trip.id, created_by_id=user.id)
     creator = viewer(session, trip, user)
     item.owners.append(TripItemOwner(member_id=creator.id))
@@ -726,6 +753,21 @@ def update_item(
         changes.get("starts_at", item.starts_at),
         changes.get("ends_at", item.ends_at),
     )
+    # Only when this edit moves it: an item already outside (from before the
+    # rule) can still be renamed or reassigned without fixing its dates first.
+    if (
+        span_edited
+        or segments_payload is not None
+        or resulting_kind is not item.kind
+        or changes.get("transit_mode", item.transit_mode) is not item.transit_mode
+    ):
+        _check_in_trip(
+            trip,
+            resulting_kind,
+            changes.get("transit_mode", item.transit_mode),
+            changes.get("starts_at", item.starts_at),
+            changes.get("ends_at", item.ends_at),
+        )
     if lodging_sent:
         _set_lodging(item, lodging_payload, changes.get("start_timezone", item.start_timezone))
     elif not now_lodging:  # leaving lodging drops the stay's details
