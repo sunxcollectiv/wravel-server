@@ -84,13 +84,15 @@ def test_new_dates_may_not_leave_items_behind(client, make_user, make_trip):
     _add(client, trip, sun, starts_at="2026-04-12T12:00:00")
     url = f"/trips/{trip['id']}"
 
-    postponed = client.patch(
-        url, json={"start_date": "2026-04-11", "end_date": "2026-04-17"}, headers=sun
-    )
+    later = {"start_date": "2026-04-11", "end_date": "2026-04-17"}
+    postponed = client.patch(url, json=later, headers=sun)
     assert postponed.status_code == 409, postponed.text
-    # Sun is told about his own, and that one more is somebody else's.
+    # Sun is told about their own, and that one more is somebody else's.
     detail = postponed.json()["detail"]
     assert (detail["item_ids"], detail["hidden_count"]) == ([first["id"]], 1)
+    # The price check says the same, so an app learns before asking to confirm.
+    quoted = client.post(f"{url}/quote", json=later, headers=sun)
+    assert (quoted.status_code, quoted.json()["detail"]) == (409, detail)
     assert client.get(url, headers=sun).json()["start_date"] == "2026-04-09"
 
     # Widening is always fine; then the items can move, and the dates follow.

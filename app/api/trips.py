@@ -305,9 +305,12 @@ def quote_trip_update(
 ) -> TripQuote:
     """What PATCH /trips/{id} with this body would charge the caller, or
     refund the trip's owner. Same rules as the edit: `members` left out
-    keeps the roster as it is."""
+    keeps the roster as it is, and dates the edit would refuse (a locked
+    start, items left behind) are refused here too, so an app asks for a
+    price first and learns before confirming a charge."""
     changes = payload.model_dump(exclude_unset=True)
     start, end = _resolve_dates(trip, changes, now)
+    _check_no_items_left_out(session, trip, user, start, end)
     if payload.members is None:
         members = len(trip.members)
     else:
@@ -429,11 +432,11 @@ def _check_no_items_left_out(
     (others' private plans), so they can move or delete them first."""
     if (start, end) == (trip.start_date, trip.end_date):
         return
+    stretches = ((item, item_stretch(item)) for item in trip.items)
     left_out = [
         item
-        for item in trip.items
-        if fits(trip, item_stretch(item))
-        and not fits_dates(start, end, item_stretch(item))
+        for item, stretch in stretches
+        if fits(trip, stretch) and not fits_dates(start, end, stretch)
     ]
     if not left_out:
         return
