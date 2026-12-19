@@ -24,6 +24,7 @@ from app.api import (
     places,
     received_images,
     received_mail,
+    support,
     terms,
 )
 from app.api.credits import DEFAULT_PAGE, PageCursor, PageLimit, read_statement
@@ -322,3 +323,4 @@ router.include_router(received_images.admin_router)
 router.include_router(areas.admin_router)
 router.include_router(places.admin_router)
 router.include_router(terms.admin_router)
+router.include_router(support.router)

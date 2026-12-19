@@ -119,6 +119,7 @@ fi
 # email instead; a server without it can't register anyone.
 if (( SERVER )); then MAIL_FROM_DEFAULT="Wravel <no-reply@wravel.app>"; else MAIL_FROM_DEFAULT=""; fi
 ask MAIL_FROM "Sender of the server's emails, e.g. Wravel <no-reply@wravel.app>" "$MAIL_FROM_DEFAULT"
+ask SUPPORT_INBOX "Resend inbox for support email, e.g. support@wravel.app (Enter: none)" ""
 # Links in emails (password resets) point at this server, and the apps open
 # them; it must be the address phones use, over https on a server.
 case "$ENV_NAME" in
@@ -272,6 +273,7 @@ umask 077
     line TRIP_INBOXES "$TRIP_INBOXES"
     echo "# Sender of verification codes (through Resend). Blank locally: they are logged"
     line MAIL_FROM "$MAIL_FROM"
+    line SUPPORT_INBOX "$SUPPORT_INBOX"
     echo "# This server's public address: links in emails point here and open the apps"
     line PUBLIC_URL "$PUBLIC_URL"
     echo "# Android App Links: the app's signing certificate fingerprints (SHA-256)"
