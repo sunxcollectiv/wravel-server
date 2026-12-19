@@ -325,3 +325,16 @@ def test_editing_one_member(client, make_user, make_trip):
     assert client.patch(nobody, json={"name": "X"}, headers=sun).status_code == 404
     # Only organizers edit people.
     assert client.patch(grandma, json={"name": "Gran"}, headers=sean).status_code == 403
+
+
+def test_people_added_together_keep_their_order(client, session, make_user, make_trip):
+    # The owner and everyone added with them share one transaction, so one
+    # created_at: the roster has to come back in the order they were given.
+    sun = make_user("sun")
+    emails = [f"p{i}@example.com" for i in range(6)]
+    trip = make_trip(sun, members=[{"email": email} for email in emails])
+    session.expire_all()  # read the roster back from the database
+    for url in (f"/trips/{trip['id']}", f"/trips/{trip['id']}/members"):
+        response = client.get(url, headers=sun)
+        roster = response.json()["members"] if url.endswith(trip["id"]) else response.json()
+        assert [m["email"] for m in roster] == ["sun@example.com", *emails]

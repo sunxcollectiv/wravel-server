@@ -9,9 +9,9 @@ refunded to the trip's owner, whoever paid (so a co-organizer who chipped in
 a dollar doesn't walk off with the whole refund when the trip is cancelled;
 squaring that up between them is theirs to do, for now). Each refund row
 still records which charge it draws down, most recent first, so who paid
-what and how much of it came back is always on record. Refunds stop at the
-cutoff, 24h after the trip starts; after that, cutting a trip down is free
-but gives nothing back.
+what and how much of it came back is always on record. Refunds stop when
+the trip locks (24h into day 1, in its own zone; see app.services.trip_lock);
+after that, cutting a trip down is free but gives nothing back.
 
 Nothing here commits; the caller owns the transaction. Every row is appended
 to its user's chain (see CreditEntry), which carries the running balance, so
@@ -28,7 +28,7 @@ import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
@@ -38,13 +38,12 @@ from app.config import get_settings
 from app.models import CreditEntry, CreditEntryKind, Trip, TripMember, User
 from app.security import canonical_email, email_hash
 from app.services.pricing import Quote, quote, trip_days
+from app.services.trip_lock import is_locked, trip_lock
 
 if TYPE_CHECKING:
     from app.services.purchases import Purchase
 
 logger = logging.getLogger(__name__)
-
-REFUND_GRACE = timedelta(hours=24)
 
 # What every new account starts with; 0 for nothing.
 WELCOME_CREDITS_CENTS = 2000
@@ -94,13 +93,21 @@ class Settlement:
         return max(self.paid_cents - self.owed_cents, 0)
 
 
-def refund_cutoff(trip: Trip) -> datetime:
-    """Trips carry no timezone, so the day starts at UTC midnight."""
-    return datetime.combine(trip.start_date, time.min, tzinfo=UTC) + REFUND_GRACE
+def refund_cutoff(trip: Trip, now: datetime) -> datetime:
+    """When the trip locks (app.services.trip_lock). Once it has, that moment
+    is fixed. Until then it's worked out from the trip as it stands in the
+    session. An edit is judged by the trip before it (the caller reads the
+    window first and hands it to `settle`), as its quote was: one that moves
+    the trip into its lock still gets the refund it was quoted, as it would
+    by cutting the trip first and moving it second. The edit leaves the trip
+    locked, so nothing after it is refunded."""
+    if is_locked(trip, now):
+        return trip.locks_at
+    return trip_lock(trip).locks_at
 
 
 def refund_window_open(trip: Trip, now: datetime) -> bool:
-    return now < refund_cutoff(trip)
+    return now < refund_cutoff(trip, now)
 
 
 # The end of a user's chain: their newest row's id and running balance.
@@ -344,16 +351,26 @@ def credit_purchase(session: Session, user_id: uuid.UUID, purchase: Purchase) ->
 
 
 def settlement_for(
-    session: Session, trip: Trip, *, days: int, members: int, now: datetime
+    session: Session,
+    trip: Trip,
+    *,
+    days: int,
+    members: int,
+    now: datetime,
+    window_open: bool | None = None,
 ) -> Settlement:
     """What settling would do for a trip of `days` and `members`, which may
-    differ from the trip's current state (a quote for an edit). Reads only."""
+    differ from the trip's current state (a quote for an edit). Reads only.
+    `window_open` is whether refunds are still open, if the caller judged it
+    already (before an edit); else it's judged on the trip as it stands."""
     q = quote(days, members, trip.price_schedule)
     return Settlement(
         quote=q,
         owed_cents=q.total_cents,
         paid_cents=paid_for(session, trip.id) if trip.id is not None else 0,
-        refund_window_open=refund_window_open(trip, now),
+        refund_window_open=(
+            refund_window_open(trip, now) if window_open is None else window_open
+        ),
     )
 
 
@@ -364,11 +381,14 @@ def settle(
     *,
     now: datetime,
     expected_price_cents: int | None = None,
+    window_open: bool | None = None,
 ) -> Settlement:
     """Bring the trip's payments in line with its price, as it stands in the
     session (call after applying the edit, before committing). Charges the
     payer, or refunds the owner, as needed. With `expected_price_cents`,
-    refuses if the charge isn't what the caller was quoted."""
+    refuses if the charge isn't what the caller was quoted. With
+    `window_open`, refunds are open or not as the caller judged before the
+    edit (see refund_cutoff), not by where the edit leaves the trip."""
     # Locks, in a fixed order: the trip, then everyone whose ledger this may
     # write to. The first also flushes a brand-new trip so its row exists.
     session.execute(select(Trip.id).where(Trip.id == trip.id).with_for_update())
@@ -379,6 +399,7 @@ def settle(
         days=trip_days(trip.start_date, trip.end_date),
         members=len(trip.members),
         now=now,
+        window_open=window_open,
     )
     if expected_price_cents is not None and expected_price_cents != outcome.price_cents:
         raise PriceChanged(expected_price_cents, outcome.price_cents)

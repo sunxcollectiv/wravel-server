@@ -1,20 +1,30 @@
-"""Which trip a booking belongs to, by its dates: shared by receipt import
-(across all of a person's trips) and by adding a transit item by hand (across
-the trips in the group it was added to).
+"""Which trips an item may be on, by its dates, and which trip a booking
+belongs to: shared by the item API (every item must fit its trip), receipt
+import (across all of a person's trips) and adding a transit item by hand
+(across the trips in the group it was added to).
 
-A trip matches in one of two ways, and the first kind always wins:
+An item fits a trip when it runs within the trip's dates, by local wall time:
+from midnight starting the first day to midnight ending the last, both ends
+included (so something can be "ended" at 12am). A trip that took a lunch
+before it started could be dated anywhere and never lock, so nothing else
+is allowed outside the dates, not even a checkout the morning after.
 
-1. Its dates overlap the booking's: the trip runs on or between the dates
-   anything in the booking starts and ends, by local wall time. A flight that
-   leaves on a trip's last day, or lands on its first, overlaps.
-2. Grace, for transit only: it lands on the evening before the trip starts
-   (at or after 21:00), or leaves in the small hours of the day after it ends
-   (at or before 03:00). So a late arrival or a red-eye home still lands in
-   the trip it serves, but loses to a trip whose own dates take it, such as
-   the extension it actually flies into.
+Transit is the exception, with a grace window at each end and judged by the
+end that matters there:
 
-Several trips matching the same way go to the oldest (the first created).
-Times are local wall times throughout, as they appear on the booking.
+- at the start, by its arrival: on or after the first day, or the evening
+  before from 21:00 (a late arrival). When it left doesn't matter;
+- at the end, by its departure: on or before the last day, or in the small
+  hours of the day after until 03:00 (a red-eye home). When it lands doesn't
+  matter.
+
+A car rental is transit but has no arrival to speak of: both its pickup and
+its drop-off must fall in the dates, with the same two grace windows (picked
+up off a late flight, dropped off for a red-eye).
+
+Among several trips a booking fits, those it fits without grace win (the
+extension a flight actually flies into beats the trip it leaves at 01:00),
+then the oldest (the first created).
 """
 from __future__ import annotations
 
@@ -22,47 +32,79 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from app.models import Trip
+from app.models import TransitMode, Trip, TripItem, TripItemKind
 
-# A transit landing at or after this on the day before a trip starts belongs to it.
+# A transit landing at or after this on the day before a trip starts fits it.
 ARRIVAL_GRACE_FROM = time(21, 0)
-# A transit leaving at or before this on the day after a trip ends belongs to it.
+# A transit leaving at or before this on the day after a trip ends fits it.
 DEPARTURE_GRACE_UNTIL = time(3, 0)
 
 
 @dataclass(frozen=True)
 class Stretch:
-    """One item of a booking as the matcher sees it: when it starts and ends
-    (local wall times; a one-ended item ends when it starts), and whether it is
-    transit, which alone gets the grace window. For transit, `starts_at` is the
-    departure and `ends_at` the arrival."""
+    """One item as the matcher sees it: when it starts and ends (local wall
+    times; a one-ended item ends when it starts), and whether it is transit,
+    which alone gets the grace windows, and of that a car rental. For transit,
+    `starts_at` is the departure (or pickup) and `ends_at` the arrival (or
+    drop-off)."""
 
     starts_at: datetime
     ends_at: datetime | None = None
     transit: bool = False
+    rental: bool = False
 
     @property
     def last(self) -> datetime:
         return self.ends_at or self.starts_at
 
+    @property
+    def _opening(self) -> datetime:
+        """The moment held to the trip's start."""
+        return self.last if self.transit and not self.rental else self.starts_at
 
-def _overlaps(trip: Trip, stretches: Sequence[Stretch]) -> bool:
-    """Whether the trip's dates touch the booking's, ends included."""
-    days = [moment.date() for s in stretches for moment in (s.starts_at, s.last)]
-    return trip.start_date <= max(days) and trip.end_date >= min(days)
+    @property
+    def _closing(self) -> datetime:
+        """The moment held to the trip's end."""
+        return self.starts_at if self.transit and not self.rental else self.last
 
 
-def _in_grace(trip: Trip, stretch: Stretch) -> bool:
-    """Whether a transit lands the evening before the trip or leaves in the
-    small hours after it."""
-    if not stretch.transit:
-        return False
-    arrives, departs = stretch.last, stretch.starts_at
-    eve = trip.start_date - timedelta(days=1)
-    morning_after = trip.end_date + timedelta(days=1)
-    return (arrives.date() == eve and arrives.time() >= ARRIVAL_GRACE_FROM) or (
-        departs.date() == morning_after and departs.time() <= DEPARTURE_GRACE_UNTIL
+def item_stretch(item: TripItem) -> Stretch:
+    return stretch_of(item.kind, item.transit_mode, item.starts_at, item.ends_at)
+
+
+def stretch_of(
+    kind: TripItemKind | str,
+    transit_mode: TransitMode | str | None,
+    starts_at: datetime,
+    ends_at: datetime | None,
+) -> Stretch:
+    transit = kind == TripItemKind.TRANSIT
+    return Stretch(
+        starts_at=starts_at,
+        ends_at=ends_at,
+        transit=transit,
+        rental=transit and transit_mode == TransitMode.CAR_RENTAL,
     )
+
+
+def _window(start: date, end: date, *, grace: bool) -> tuple[datetime, datetime]:
+    if grace:
+        return (
+            datetime.combine(start - timedelta(days=1), ARRIVAL_GRACE_FROM),
+            datetime.combine(end + timedelta(days=1), DEPARTURE_GRACE_UNTIL),
+        )
+    return datetime.combine(start, time.min), datetime.combine(end + timedelta(days=1), time.min)
+
+
+def fits_dates(start: date, end: date, stretch: Stretch, *, grace: bool = True) -> bool:
+    """Whether the item may be on a trip running `start` to `end` (see the
+    module doc). Without `grace`, only within the dates themselves."""
+    opens, closes = _window(start, end, grace=grace and stretch.transit)
+    return stretch._opening >= opens and stretch._closing <= closes
+
+
+def fits(trip: Trip, stretch: Stretch, *, grace: bool = True) -> bool:
+    return fits_dates(trip.start_date, trip.end_date, stretch, grace=grace)
 
 
 def _oldest_first(trips: Iterable[Trip]) -> list[Trip]:
@@ -70,15 +112,15 @@ def _oldest_first(trips: Iterable[Trip]) -> list[Trip]:
 
 
 def matching_trips(trips: Iterable[Trip], stretches: Sequence[Stretch]) -> list[Trip]:
-    """The trips of `trips` the booking fits best, oldest first: those whose
-    dates overlap it, else those it reaches by grace (see the module doc).
-    Empty when none fits or the booking has no times at all."""
+    """The trips of `trips` every item of the booking fits, best first: those
+    it fits without grace, then the rest, oldest first within each (see the
+    module doc). Empty when none fits or the booking has no times at all."""
     if not stretches:
         return []
-    trips = list(trips)
-    return _oldest_first(t for t in trips if _overlaps(t, stretches)) or _oldest_first(
-        t for t in trips if any(_in_grace(t, s) for s in stretches)
-    )
+    fitting = [t for t in trips if all(fits(t, s) for s in stretches)]
+    return _oldest_first(
+        t for t in fitting if all(fits(t, s, grace=False) for s in stretches)
+    ) or _oldest_first(fitting)
 
 
 def match_trip(trips: Iterable[Trip], stretches: Sequence[Stretch]) -> Trip | None:

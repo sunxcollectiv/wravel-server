@@ -84,3 +84,7 @@ __all__ = [
     "TripRole",
     "User",
 ]
+
+# Keeps Trip.locks_at in step on every flush. Registered here, not where it is
+# used, so any session that writes trips has it (scripts and seeds included).
+import app.services.trip_lock  # noqa: E402,F401  (registers a listener)

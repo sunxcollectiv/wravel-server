@@ -6,10 +6,12 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
+    Identity,
     String,
     Text,
     UniqueConstraint,
@@ -98,6 +100,10 @@ class Trip(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     price_schedule: Mapped[str] = mapped_column(
         String(16), default=CURRENT_SCHEDULE, server_default=CURRENT_SCHEDULE
     )
+    # 24h into day 1, read in the trip's own zone: the last chance to change
+    # the trip, and when refunds stop. Derived from the dates and end days on
+    # every flush (app.services.trip_lock); nothing writes it directly.
+    locks_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
     owner: Mapped[User] = relationship()
     group: Mapped[TripGroup | None] = relationship(back_populates="trips")
@@ -114,7 +120,7 @@ class Trip(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="trip",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by=lambda: (TripMember.created_at, TripMember.id),
+        order_by=lambda: TripMember.seq,
     )
     items: Mapped[list[TripItem]] = relationship(
         back_populates="trip", cascade="all, delete-orphan", passive_deletes=True
@@ -211,6 +217,9 @@ class TripMember(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # The order people were added in, for listing. created_at can't say: the
+    # owner and everyone added with them share one transaction's timestamp.
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), unique=True)
 
     trip: Mapped[Trip] = relationship(back_populates="members")
     user: Mapped[User | None] = relationship()

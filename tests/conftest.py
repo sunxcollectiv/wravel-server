@@ -358,6 +358,11 @@ def mailer() -> FakeMailer:
     return FakeMailer()
 
 
+# Before JAPAN_TRIP starts, for tests that move its start date or day 1:
+# the default clock is past it, so it has locked (app.services.trip_lock).
+BEFORE_JAPAN = datetime(2026, 3, 1, 12, tzinfo=UTC)
+
+
 class Clock:
     """The server's idea of "now", pinned so tests don't rot: set `now` to
     move it (e.g. past a trip's refund cutoff)."""
@@ -486,8 +491,13 @@ JAPAN_TRIP = {
     "end_date": "2026-04-15",
 }
 # JAPAN_TRIP is long over; this one is a month out, so refunds are still on.
-FUTURE_TRIP = {"title": "Lisbon", "start_date": "2026-12-01", "end_date": "2026-12-07"}
-CUTOFF = datetime(2026, 12, 2, tzinfo=UTC)  # 24h after Lisbon starts (UTC midnight)
+FUTURE_TRIP = {
+    "title": "Lisbon",
+    "start_date": "2026-12-01",
+    "end_date": "2026-12-07",
+    "timezone": "Europe/Lisbon",
+}
+CUTOFF = datetime(2026, 12, 2, tzinfo=UTC)  # when Lisbon locks: 24h in (UTC+0 in winter)
 
 
 @pytest.fixture

@@ -12,8 +12,28 @@ from app.db import get_session
 from app.models import AccessToken, AppPlatform, ServiceToken, Trip, TripMember, TripRole, User
 from app.schemas import AppStatus
 from app.security import hash_token
+from app.services.trip_lock import NOW_KEY
 
-SessionDep = Annotated[Session, Depends(get_session)]
+
+def get_now() -> datetime:
+    """The clock, as a dependency so tests can set it."""
+    return datetime.now(UTC)
+
+
+Now = Annotated[datetime, Depends(get_now)]
+
+
+def get_request_session(
+    session: Annotated[Session, Depends(get_session)], now: Now
+) -> Session:
+    """The request's session, told the request's time, so what runs on its
+    flushes (a trip's lock staying put once it has passed, see
+    app.services.trip_lock) reads the same clock the handler does."""
+    session.info[NOW_KEY] = now
+    return session
+
+
+SessionDep = Annotated[Session, Depends(get_request_session)]
 
 # auto_error=False so get_access_token decides what a missing header returns.
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -50,14 +70,6 @@ def get_current_user(access_token: CurrentAccessToken) -> User:
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
-
-
-def get_now() -> datetime:
-    """The clock, as a dependency so tests can set it."""
-    return datetime.now(UTC)
-
-
-Now = Annotated[datetime, Depends(get_now)]
 
 
 def get_api_version(

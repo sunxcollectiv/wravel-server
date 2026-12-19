@@ -3,7 +3,7 @@
 from sqlalchemy import func, select
 
 from app.models import TripDay
-from tests.conftest import JAPAN_TRIP
+from tests.conftest import BEFORE_JAPAN, JAPAN_TRIP
 
 
 def _days(client, trip, headers):
@@ -12,7 +12,8 @@ def _days(client, trip, headers):
     return response.json()
 
 
-def test_days_follow_the_trip_dates(client, make_user, admin, make_trip):
+def test_days_follow_the_trip_dates(client, make_user, admin, make_trip, clock):
+    clock.now = BEFORE_JAPAN
     sun = make_user("sun")
     trip = make_trip(sun, timezone="Asia/Tokyo")
     url = f"/trips/{trip['id']}"

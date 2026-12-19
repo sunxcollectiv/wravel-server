@@ -44,7 +44,7 @@ from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.trip_items import build_trip_item
+from app.api.trip_items import OutsideTripDates, build_trip_item
 from app.models import (
     EmailReceipt,
     EmailReceiptStatus,
@@ -62,7 +62,7 @@ from app.models import (
 from app.schemas import ParticipantSet, TripItemCreate
 from app.services.passengers import match_sender, match_travelers
 from app.services.place_resolver import PlaceCache, resolve_place
-from app.services.trip_matching import Stretch, matching_trips, search_window
+from app.services.trip_matching import Stretch, matching_trips, search_window, stretch_of
 
 Receipt = EmailReceipt | ImageReceipt
 
@@ -121,7 +121,7 @@ def _booking_stretches(extraction: dict[str, Any]) -> list[Stretch]:
         departs = _as_datetime(parts[0].get("start_local")) or min(moments)
         arrives = _as_datetime(parts[-1].get("end_local")) or max(moments)
         stretches.append(
-            Stretch(starts_at=departs, ends_at=arrives, transit=item.get("kind") == "transit")
+            stretch_of(item.get("kind"), item.get("transit_mode"), departs, arrives)
         )
     return stretches
 
@@ -132,7 +132,7 @@ def _roster(session: Session, trip: Trip) -> list[TripMember]:
             select(TripMember)
             .where(TripMember.trip_id == trip.id)
             .options(selectinload(TripMember.user))
-            .order_by(TripMember.created_at, TripMember.id)
+            .order_by(TripMember.seq)
         )
     )
 
@@ -425,17 +425,25 @@ def import_receipt(session: Session, receipt: Receipt) -> ImportOutcome:
     count = 0
     # Stays last, so one booked with its flight (a package) can check in after it.
     items = sorted(extraction.get("items") or [], key=lambda item: item.get("kind") == "lodging")
-    for item in items:
-        payload = _item_payload(
-            session,
-            item,
-            user_id=receipt.user_id,
-            cache=cache,
-            participants=_passengers(roster, item, chain) or owner,
-        )
-        payload = _check_in_after_arrival(session, trip, payload)
-        _link_source(build_trip_item(session, trip, user, payload), receipt)
-        count += 1
+    try:
+        # All of the booking or none of it: half a package on a trip is worse
+        # than a receipt left for the person to place once the dates fit.
+        with session.begin_nested():
+            for item in items:
+                payload = _item_payload(
+                    session,
+                    item,
+                    user_id=receipt.user_id,
+                    cache=cache,
+                    participants=_passengers(roster, item, chain) or owner,
+                )
+                payload = _check_in_after_arrival(session, trip, payload)
+                _link_source(build_trip_item(session, trip, user, payload), receipt)
+                count += 1
+    except OutsideTripDates:
+        # Matching already held the booking to the trip's dates; this catches
+        # times only settled while building (zones, check-in after arrival).
+        return ImportOutcome(receipt, "no_match")
 
     receipt.status = EmailReceiptStatus.PROCESSED
     receipt.trip_id = trip.id

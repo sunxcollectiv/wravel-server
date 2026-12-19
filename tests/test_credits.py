@@ -2,6 +2,8 @@
 window, and where credits come from. Rates are pinned in test_pricing.py;
 here a 7-day trip is $8.00 (800) and a sixth person on it is $1.40 (140)."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from app.config import get_settings
@@ -323,6 +325,23 @@ def test_a_refused_edit_leaves_the_trip_untouched(client, make_user, make_trip, 
     assert client.patch(url, json={"title": "Same Japan"}, headers=broke).status_code == 200
 
 
+def test_refunds_stop_when_the_trip_locks_in_its_own_zone(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    # Day 1 starts at 15:00 UTC on 30 November in Tokyo, so the lock (and the
+    # last refund) is 15:00 UTC on 1 December, not midnight UTC on the 2nd.
+    trip = make_trip(sun, **{**FUTURE_TRIP, "timezone": "Asia/Tokyo"})
+    url = f"/trips/{trip['id']}"
+    assert trip["locks_at"] == "2026-12-01T15:00:00Z"
+
+    clock.now = datetime(2026, 12, 1, 14, 59, tzinfo=UTC)
+    assert client.patch(url, json={"end_date": "2026-12-06"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 720
+
+    clock.now = datetime(2026, 12, 1, 15, tzinfo=UTC)
+    assert client.patch(url, json={"end_date": "2026-12-05"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 720  # nothing back
+
+
 def test_shrinking_refunds_until_a_day_after_the_start(client, make_user, make_trip, credits_of, clock):
     sun = make_user("sun")
     trip = make_trip(sun, **FUTURE_TRIP)
@@ -343,6 +362,65 @@ def test_shrinking_refunds_until_a_day_after_the_start(client, make_user, make_t
     assert client.patch(url, json={"end_date": "2026-12-06"}, headers=sun).status_code == 200
     assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 720
     assert client.patch(url, json={"end_date": "2026-12-07"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
+
+
+def test_a_locked_trip_keeps_what_was_paid(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, **FUTURE_TRIP)
+    url = f"/trips/{trip['id']}"
+    clock.now = CUTOFF
+
+    # Cut to 3 days: nothing back, and the quote says so first.
+    quoted = client.post(f"{url}/quote", json={"end_date": "2026-12-03"}, headers=sun).json()
+    assert (quoted["refund_window_open"], quoted["refund_cents"], quoted["price_cents"]) == (False, 0, 0)
+    assert quoted["paid_cents"] - quoted["owed_cents"] == 320  # left on the trip
+    assert client.patch(url, json={"end_date": "2026-12-03"}, headers=sun).status_code == 200
+
+    # A sixth person comes out of what's left on the trip.
+    roster = [{"email": f"p{i}@example.com"} for i in range(5)]
+    assert client.patch(url, json={"members": roster}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
+
+    # Back to 7 days for six: only what's beyond the 800 already paid.
+    assert client.patch(url, json={"end_date": "2026-12-07"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 940
+
+
+def test_an_edit_that_locks_the_trip_still_gets_its_quoted_refund(
+    client, make_user, make_trip, credits_of, clock
+):
+    sun = make_user("sun")
+    trip = make_trip(sun, **FUTURE_TRIP)
+    url = f"/trips/{trip['id']}"
+    clock.now = datetime(2026, 12, 1, 12, tzinfo=UTC)  # 12h before Lisbon locks
+
+    # Down to 3 days, starting a day earlier: 24h into 30 November has passed.
+    edit = {"start_date": "2026-11-30", "end_date": "2026-12-02"}
+    quoted = client.post(f"{url}/quote", json=edit, headers=sun).json()
+    assert (quoted["refund_window_open"], quoted["refund_cents"]) == (True, 320)
+    saved = client.patch(url, json=edit, headers=sun)
+    assert saved.status_code == 200, saved.text
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 480
+
+    # It's locked now: no more refunds, and the start stays.
+    assert saved.json()["locks_at"] == "2026-12-01T00:00:00Z"
+    assert client.patch(url, json={"end_date": "2026-12-01"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 480
+    assert client.patch(url, json={"start_date": "2026-12-01"}, headers=sun).status_code == 409
+
+
+def test_a_new_zone_on_day_one_does_not_reopen_refunds(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, **FUTURE_TRIP)
+    url = f"/trips/{trip['id']}"
+    clock.now = CUTOFF.replace(hour=1)
+
+    # Read in UTC-12, day 1 would lock at noon UTC on the 2nd, still ahead.
+    zone = {"timezones": ["Etc/GMT+12"]}
+    assert client.patch(f"{url}/days/2026-12-01", json=zone, headers=sun).status_code == 200
+    assert client.get(url, headers=sun).json()["locks_at"] == "2026-12-02T00:00:00Z"
+    assert client.patch(url, json={"end_date": "2026-12-03"}, headers=sun).status_code == 200
     assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
 
 

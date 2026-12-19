@@ -1,11 +1,12 @@
-"""Matching a booking to a trip by its dates, with a grace window for transit
-(app.services.trip_matching), and the same rule placing transit added by hand
-among the trips of a group."""
+"""Which trips an item may be on, by its dates, with grace windows for transit
+(app.services.trip_matching): the rule every item is held to, the one
+matching a booking to a trip, and the one placing transit added by hand among
+the trips of a group."""
 import uuid
 from datetime import date, datetime
 from types import SimpleNamespace
 
-from app.services.trip_matching import Stretch, match_trip
+from app.services.trip_matching import Stretch, fits, match_trip
 
 
 def _trip(start, end, created):
@@ -22,6 +23,55 @@ def _flight(departs, arrives):
 
 
 JAPAN = _trip("2026-04-09", "2026-04-15", "2026-01-01T00:00")
+
+
+def _thing(starts, ends=None):
+    return Stretch(
+        datetime.fromisoformat(starts), datetime.fromisoformat(ends) if ends else None
+    )
+
+
+def _rental(picked_up, dropped_off):
+    return Stretch(
+        datetime.fromisoformat(picked_up),
+        datetime.fromisoformat(dropped_off),
+        transit=True,
+        rental=True,
+    )
+
+
+def test_anything_but_transit_stays_inside_the_dates():
+    assert fits(JAPAN, _thing("2026-04-09T00:00"))
+    assert fits(JAPAN, _thing("2026-04-15T23:59"))
+    assert not fits(JAPAN, _thing("2026-04-08T23:59"))  # lunch before it starts
+    assert not fits(JAPAN, _thing("2026-04-16T00:01"))
+    # Ending at midnight as the last day ends is still the last day; a checkout
+    # the morning after is not.
+    assert fits(JAPAN, _thing("2026-04-15T20:00", "2026-04-16T00:00"))
+    assert not fits(JAPAN, _thing("2026-04-13T15:00", "2026-04-16T11:00"))
+    assert not fits(JAPAN, _thing("2026-04-08T15:00", "2026-04-10T11:00"))
+
+
+def test_transit_is_held_by_its_arrival_at_the_start_and_departure_at_the_end():
+    # Left two days early, but lands on day 1: fine. Lands the evening before
+    # before 21:00: not.
+    assert fits(JAPAN, _flight("2026-04-07T16:00", "2026-04-09T08:00"))
+    assert not fits(JAPAN, _flight("2026-04-07T16:00", "2026-04-08T20:00"))
+    # Leaves on the last day and lands days later: fine.
+    assert fits(JAPAN, _flight("2026-04-15T22:00", "2026-04-17T06:00"))
+
+
+def test_a_car_rental_is_held_at_both_ends_with_the_grace_windows():
+    assert fits(JAPAN, _rental("2026-04-08T22:00", "2026-04-16T02:00"))
+    assert not fits(JAPAN, _rental("2026-04-04T10:00", "2026-04-10T10:00"))
+    assert not fits(JAPAN, _rental("2026-04-10T10:00", "2026-04-17T10:00"))
+
+
+def test_a_booking_must_fit_whole():
+    flight = _flight("2026-04-09T08:00", "2026-04-09T12:00")
+    hotel_the_night_before = _thing("2026-04-08T15:00", "2026-04-09T11:00")
+    assert match_trip([JAPAN], [flight]) is JAPAN
+    assert match_trip([JAPAN], [flight, hotel_the_night_before]) is None
 
 
 def test_overlap_counts_both_ends_inclusive():
@@ -117,23 +167,22 @@ def test_manual_transit_lands_in_grace_of_another_trip_in_the_group(client, make
     assert resp.json()["trip_id"] == japan["id"]
 
 
-def test_manual_transit_that_fits_no_trip_stays_where_it_was_added(client, make_user, make_trip):
+def test_manual_transit_that_fits_no_trip_is_refused(client, make_user, make_trip):
     sun, _, _, okinawa = _group(client, make_user, make_trip)
     resp = client.post(
         f"/trips/{okinawa['id']}/items",
         json=_transit("2026-05-01T09:00:00", "2026-05-01T12:00:00"),
         headers=sun,
     )
-    assert resp.status_code == 201, resp.text
-    assert resp.json()["trip_id"] == okinawa["id"]
+    assert resp.status_code == 422, resp.text
 
 
 def test_manual_non_transit_is_never_moved(client, make_user, make_trip):
     sun, _, japan, _ = _group(client, make_user, make_trip)
+    # Dinner on one of Okinawa's days, added from Japan: refused, not moved.
     resp = client.post(
         f"/trips/{japan['id']}/items",
         json={"kind": "activity", "title": "Dinner", "starts_at": "2026-04-17T19:00:00"},
         headers=sun,
     )
-    assert resp.status_code == 201, resp.text
-    assert resp.json()["trip_id"] == japan["id"]
+    assert resp.status_code == 422, resp.text

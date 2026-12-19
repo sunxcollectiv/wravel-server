@@ -189,31 +189,31 @@ def test_items_without_a_zone_float(client, make_user, admin, make_trip):
         json={
             "kind": "activity",
             "title": "Dinner at my place",
-            "starts_at": "2026-04-17T19:00:00",
-            "ends_at": "2026-04-17T22:00:00",
+            "starts_at": "2026-04-14T19:00:00",
+            "ends_at": "2026-04-14T22:00:00",
         },
         headers=sun,
     )
     assert created.status_code == 201, created.text
     item = created.json()
-    assert item["starts_at"] == "2026-04-17T19:00:00"
+    assert item["starts_at"] == "2026-04-14T19:00:00"
     assert item["start_timezone"] is None
     assert item["starts_at_utc"] is None
-    assert item["ends_at"] == "2026-04-17T22:00:00"
+    assert item["ends_at"] == "2026-04-14T22:00:00"
     assert item["end_timezone"] is None
     assert item["ends_at_utc"] is None
     item_url = f"{url}/{item['id']}"
 
     # Floating ends are ordered as wall times.
-    assert client.patch(item_url, json={"ends_at": "2026-04-17T18:00:00"}, headers=sun).status_code == 422
+    assert client.patch(item_url, json={"ends_at": "2026-04-14T18:00:00"}, headers=sun).status_code == 422
 
     # Giving it a zone pins it; the end takes the same zone.
     pinned = client.patch(item_url, json={"start_timezone": "Asia/Tokyo"}, headers=sun)
     assert pinned.status_code == 200, pinned.text
-    assert pinned.json()["starts_at"] == "2026-04-17T19:00:00"
-    assert pinned.json()["starts_at_utc"] == "2026-04-17T10:00:00Z"
+    assert pinned.json()["starts_at"] == "2026-04-14T19:00:00"
+    assert pinned.json()["starts_at_utc"] == "2026-04-14T10:00:00Z"
     assert pinned.json()["end_timezone"] == "Asia/Tokyo"
-    assert pinned.json()["ends_at_utc"] == "2026-04-17T13:00:00Z"
+    assert pinned.json()["ends_at_utc"] == "2026-04-14T13:00:00Z"
 
     # And it can be set adrift again.
     floating = client.patch(item_url, json={"start_timezone": None}, headers=sun)
@@ -871,11 +871,11 @@ def test_transit_mode_rolls_up_from_legs(client, make_user, admin, make_trip):
         "kind": "transit", "title": "JFK to MEL",
         "confirmation_number": "HPY28W",
         "segments": [
-            {"starts_at": "2026-11-10T16:25:00", "start_timezone": "America/New_York",
-             "ends_at": "2026-11-10T19:41:00", "end_timezone": "America/Los_Angeles",
+            {"starts_at": "2026-04-10T16:25:00", "start_timezone": "America/New_York",
+             "ends_at": "2026-04-10T19:41:00", "end_timezone": "America/Los_Angeles",
              "transit_mode": "flight", "carrier": "Delta", "flight_number": "DL771"},
-            {"starts_at": "2026-11-10T20:55:00", "start_timezone": "America/Los_Angeles",
-             "ends_at": "2026-11-12T08:00:00", "end_timezone": "Australia/Melbourne",
+            {"starts_at": "2026-04-10T20:55:00", "start_timezone": "America/Los_Angeles",
+             "ends_at": "2026-04-12T08:00:00", "end_timezone": "Australia/Melbourne",
              "transit_mode": "flight", "carrier": "Delta", "flight_number": "DL11",
              "confirmation_number": "LEG2REF"},
         ],
@@ -892,10 +892,10 @@ def test_transit_mode_rolls_up_from_legs(client, make_user, admin, make_trip):
     mixed = client.post(url, json={
         "kind": "transit", "title": "Ferry then bus",
         "segments": [
-            {"starts_at": "2026-05-01T09:00:00", "start_timezone": "Europe/Athens",
-             "ends_at": "2026-05-01T11:00:00", "end_timezone": "Europe/Athens", "transit_mode": "ferry"},
-            {"starts_at": "2026-05-01T11:30:00", "start_timezone": "Europe/Athens",
-             "ends_at": "2026-05-01T12:30:00", "end_timezone": "Europe/Athens", "transit_mode": "bus"},
+            {"starts_at": "2026-04-13T09:00:00", "start_timezone": "Europe/Athens",
+             "ends_at": "2026-04-13T11:00:00", "end_timezone": "Europe/Athens", "transit_mode": "ferry"},
+            {"starts_at": "2026-04-13T11:30:00", "start_timezone": "Europe/Athens",
+             "ends_at": "2026-04-13T12:30:00", "end_timezone": "Europe/Athens", "transit_mode": "bus"},
         ],
     }, headers=sun).json()
     assert mixed["transit_mode"] == "mixed"
