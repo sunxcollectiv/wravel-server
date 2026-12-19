@@ -5,6 +5,7 @@ from datetime import date
 import pytest
 
 from app.services.trip_notifications import date_range
+from tests.conftest import BEFORE_JAPAN
 
 
 def _inbox(client, headers) -> list[dict]:
@@ -54,7 +55,8 @@ def test_members_but_not_the_editor_hear_about_a_rename(client, japan, pushes):
     assert len(pushes.ids) == 2
 
 
-def test_date_changes_say_the_new_dates(client, japan):
+def test_date_changes_say_the_new_dates(client, japan, clock):
+    clock.now = BEFORE_JAPAN
     japan["edit"](start_date="2026-04-28", end_date="2026-05-03", notify_members=True)
     [entry] = _inbox(client, japan["sean"])
     assert entry["body"] == "Sun changed the dates to Apr 28 – May 3, 2026"

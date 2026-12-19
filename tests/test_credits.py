@@ -365,6 +365,42 @@ def test_shrinking_refunds_until_a_day_after_the_start(client, make_user, make_t
     assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
 
 
+def test_a_locked_trip_keeps_what_was_paid(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, **FUTURE_TRIP)
+    url = f"/trips/{trip['id']}"
+    clock.now = CUTOFF
+
+    # Cut to 3 days: nothing back, and the quote says so first.
+    quoted = client.post(f"{url}/quote", json={"end_date": "2026-12-03"}, headers=sun).json()
+    assert (quoted["refund_window_open"], quoted["refund_cents"], quoted["price_cents"]) == (False, 0, 0)
+    assert quoted["paid_cents"] - quoted["owed_cents"] == 320  # left on the trip
+    assert client.patch(url, json={"end_date": "2026-12-03"}, headers=sun).status_code == 200
+
+    # A sixth person comes out of what's left on the trip.
+    roster = [{"email": f"p{i}@example.com"} for i in range(5)]
+    assert client.patch(url, json={"members": roster}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
+
+    # Back to 7 days for six: only what's beyond the 800 already paid.
+    assert client.patch(url, json={"end_date": "2026-12-07"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 940
+
+
+def test_a_new_zone_on_day_one_does_not_reopen_refunds(client, make_user, make_trip, credits_of, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, **FUTURE_TRIP)
+    url = f"/trips/{trip['id']}"
+    clock.now = CUTOFF.replace(hour=1)
+
+    # Read in UTC-12, day 1 would lock at noon UTC on the 2nd, still ahead.
+    zone = {"timezones": ["Etc/GMT+12"]}
+    assert client.patch(f"{url}/days/2026-12-01", json=zone, headers=sun).status_code == 200
+    assert client.get(url, headers=sun).json()["locks_at"] == "2026-12-02T00:00:00Z"
+    assert client.patch(url, json={"end_date": "2026-12-03"}, headers=sun).status_code == 200
+    assert credits_of(sun)["balance_cents"] == STARTING_CREDITS - 800
+
+
 def test_refunds_always_go_to_the_owner(client, make_user, make_trip, credits_of, session):
     sun, sean = make_user("sun"), make_user("sean")
     trip = make_trip(sun, **FUTURE_TRIP, members=[{"email": sean.email, "role": "organizer"}])

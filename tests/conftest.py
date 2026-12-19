@@ -358,6 +358,11 @@ def mailer() -> FakeMailer:
     return FakeMailer()
 
 
+# Before JAPAN_TRIP starts, for tests that move its start date or day 1:
+# the default clock is past it, so it has locked (app.services.trip_lock).
+BEFORE_JAPAN = datetime(2026, 3, 1, 12, tzinfo=UTC)
+
+
 class Clock:
     """The server's idea of "now", pinned so tests don't rot: set `now` to
     move it (e.g. past a trip's refund cutoff)."""

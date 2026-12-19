@@ -4,7 +4,16 @@ when an item is added or moved, and when the trip's dates change."""
 import uuid
 from datetime import datetime
 
+import pytest
+
 from app.models import TripItem
+from tests.conftest import BEFORE_JAPAN
+
+
+@pytest.fixture(autouse=True)
+def _before_the_trip(clock):
+    """These trips are edited as plans, before they've started and locked."""
+    clock.now = BEFORE_JAPAN
 
 
 def _post(client, trip, headers, **fields):

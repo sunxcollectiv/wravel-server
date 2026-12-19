@@ -4,10 +4,19 @@ in the trip's own zones, whatever they are known from."""
 import uuid
 from datetime import UTC, datetime
 
+import pytest
+
 from app.models import Trip
 from app.services.trip_lock import LATEST_ZONE, TripStage, trip_lock
+from tests.conftest import BEFORE_JAPAN
 
 # JAPAN_TRIP runs 2026-04-09 to 2026-04-15.
+
+
+@pytest.fixture(autouse=True)
+def _before_the_trip(clock):
+    """These trips are edited as plans, before they've started and locked."""
+    clock.now = BEFORE_JAPAN
 
 
 def _lock(session, trip):
@@ -162,3 +171,52 @@ def test_a_short_trip_never_locks_after_it_ends(client, session, make_user, make
     lock = _lock(session, trip)
     assert lock.ends_at == datetime(2026, 4, 10, 10, tzinfo=UTC)
     assert lock.locks_at == lock.ends_at
+
+
+# --- what a lock holds still ---
+
+
+def test_once_locked_the_start_date_stays(client, make_user, make_trip, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, timezone="Asia/Tokyo")
+    url = f"/trips/{trip['id']}"
+
+    clock.now = datetime(2026, 4, 9, 14, 59, tzinfo=UTC)  # a minute before it locks
+    assert client.patch(url, json={"start_date": "2026-04-10"}, headers=sun).status_code == 200
+    assert client.patch(url, json={"start_date": "2026-04-09"}, headers=sun).status_code == 200
+
+    clock.now = datetime(2026, 4, 9, 15, tzinfo=UTC)
+    for path in (url, f"{url}/quote"):
+        call = client.patch if path == url else client.post
+        moved = call(path, json={"start_date": "2026-04-10"}, headers=sun)
+        assert moved.status_code == 409, moved.text
+    # Its end still moves either way, and resending the same start is no change.
+    for end in ("2026-04-17", "2026-04-12"):
+        edit = {"start_date": "2026-04-09", "end_date": end}
+        assert client.patch(url, json=edit, headers=sun).status_code == 200
+    assert client.get(url, headers=sun).json()["start_date"] == "2026-04-09"
+
+
+def test_once_passed_the_lock_stays_put(client, session, make_user, make_trip, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, timezone="Asia/Tokyo")
+    day_one = f"/trips/{trip['id']}/days/2026-04-09"
+    latest = {"timezones": [LATEST_ZONE]}
+
+    clock.now = datetime(2026, 4, 9, 16, tzinfo=UTC)  # an hour after it locked
+    assert client.patch(day_one, json=latest, headers=sun).status_code == 200
+    # Read in UTC-12 the trip would lock 21 hours later, after now; it doesn't.
+    assert trip_lock(session.get(Trip, uuid.UUID(trip["id"]))).locks_at > clock.now
+    assert _locks_at(client, trip, sun) == datetime(2026, 4, 9, 15, tzinfo=UTC)
+
+
+def test_a_start_moved_into_the_past_locks_the_trip(client, make_user, make_trip, clock):
+    sun = make_user("sun")
+    trip = make_trip(sun, timezone="Asia/Tokyo")
+    url = f"/trips/{trip['id']}"
+
+    clock.now = datetime(2026, 4, 9, 14, 59, tzinfo=UTC)
+    assert client.patch(url, json={"start_date": "2026-04-08"}, headers=sun).status_code == 200
+    assert _locks_at(client, trip, sun) == datetime(2026, 4, 8, 15, tzinfo=UTC)
+    # A day already 24 hours under way: no taking it back.
+    assert client.patch(url, json={"start_date": "2026-04-09"}, headers=sun).status_code == 409

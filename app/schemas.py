@@ -739,8 +739,9 @@ class TripRead(ReadModel):
     # for pricing an edit locally. New trips get the current one.
     price_schedule: str
     # The last chance to change the trip: 24h into day 1, read in the zone the
-    # trip starts in (UTC-12 if it has none). Refunds stop here too. Moves only
-    # when the dates, or the zones or place of the first or last day, change.
+    # trip starts in (UTC-12 if it has none). Refunds stop here too, and the
+    # start date can no longer change. Moves only when the dates, or the zones
+    # or place of the first or last day, change, and never once it has passed.
     # In a trip list entry it is the lead trip's own, like price_cents.
     locks_at: datetime
     # Resolved from the stored area_ids, in order; ids that no longer match an
@@ -1369,7 +1370,10 @@ class TripQuote(BaseModel):
     would be charged (0 if nothing is due); send it back as
     `expected_price_cents` with the write. `refund_cents` is what would go
     back to the trip's owner instead, if the edit lowers the price inside
-    the refund window."""
+    the refund window. Once the trip has locked, `refund_window_open` is
+    false and nothing comes back: an edit that lowers `owed_cents` below
+    `paid_cents` leaves the difference on the trip, to cover what's added
+    later. That's the client's cue to warn before the edit is made."""
 
     schedule: str
     days: int

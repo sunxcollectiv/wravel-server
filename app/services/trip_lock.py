@@ -21,13 +21,17 @@ An empty trip is read like any other.
 The lock instant is kept on the trip as Trip.locks_at, recomputed on every
 flush that touches the trip, its days, or the zone of a place one of its end
 days points at (see the listener below), so it can be queried and shown.
+Once it has passed it stays put: the trip is locked for good, and no later
+edit (day 1's zone, its place, the place's zone) can move the lock back into
+the future and reopen what it closed, such as refunds. Callers judge a lock
+by the stored value (is_locked), which is the one that holds still.
 What a lock forbids is decided by its callers; this only says when.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -41,6 +45,10 @@ LOCK_AFTER_START = timedelta(hours=24)
 
 # The last zone to reach any date. IANA's sign is inverted: Etc/GMT+12 is UTC-12.
 LATEST_ZONE = "Etc/GMT+12"
+
+# Where a session keeps the time its flushes judge "already locked" by: the
+# request's clock (app.api.deps), else the real one.
+NOW_KEY = "trip_lock.now"
 
 
 class TripStage(StrEnum):
@@ -82,6 +90,12 @@ def trip_lock(trip: Trip) -> TripLock:
     )
 
 
+def is_locked(trip: Trip, now: datetime) -> bool:
+    """Whether the trip has locked, by its stored lock, which stops moving
+    once it has passed. A trip not yet flushed has none and isn't locked."""
+    return trip.locks_at is not None and trip.locks_at <= now
+
+
 def _day(trip: Trip, on: date) -> TripDay | None:
     return next((day for day in trip.days if day.date == on), None)
 
@@ -120,8 +134,9 @@ def _refresh_locks(session: Session, flush_context: Any, instances: Any) -> None
             trips.add(obj.trip)
         elif isinstance(obj, Place) and _timezone_changed(obj):
             trips.update(_trips_ending_at(session, obj))
+    now = session.info.get(NOW_KEY) or datetime.now(UTC)
     for trip in trips:
-        if trip in session.deleted:
+        if trip in session.deleted or is_locked(trip, now):
             continue
         locks_at = trip_lock(trip).locks_at
         if trip.locks_at != locks_at:

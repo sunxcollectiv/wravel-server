@@ -38,7 +38,7 @@ from app.config import get_settings
 from app.models import CreditEntry, CreditEntryKind, Trip, TripMember, User
 from app.security import canonical_email, email_hash
 from app.services.pricing import Quote, quote, trip_days
-from app.services.trip_lock import trip_lock
+from app.services.trip_lock import is_locked, trip_lock
 
 if TYPE_CHECKING:
     from app.services.purchases import Purchase
@@ -93,15 +93,18 @@ class Settlement:
         return max(self.paid_cents - self.owed_cents, 0)
 
 
-def refund_cutoff(trip: Trip) -> datetime:
-    """When the trip locks (app.services.trip_lock), worked out from the trip
-    as it stands in the session, so an edit is judged by where it leaves the
-    trip, as the price is."""
+def refund_cutoff(trip: Trip, now: datetime) -> datetime:
+    """When the trip locks (app.services.trip_lock). Once it has, that moment
+    is fixed. Until then it's worked out from the trip as it stands in the
+    session, so an edit is judged by where it leaves the trip, as the price
+    is (an edit that brings the lock forward to now closes the window)."""
+    if is_locked(trip, now):
+        return trip.locks_at
     return trip_lock(trip).locks_at
 
 
 def refund_window_open(trip: Trip, now: datetime) -> bool:
-    return now < refund_cutoff(trip)
+    return now < refund_cutoff(trip, now)
 
 
 # The end of a user's chain: their newest row's id and running balance.

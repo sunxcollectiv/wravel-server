@@ -50,6 +50,7 @@ from app.services.item_visibility import is_theirs, present_item, visible_items_
 from app.services.itinerary import build_itinerary
 from app.services.trip_days import sync_trip_days
 from app.services.trip_groups import group_links, my_cluster, split_primary
+from app.services.trip_lock import is_locked
 from app.services.trip_matching import fits, fits_dates, item_stretch
 from app.services.trip_notifications import (
     TripSnapshot,
@@ -299,7 +300,7 @@ def quote_trip_update(
     refund the trip's owner. Same rules as the edit: `members` left out
     keeps the roster as it is."""
     changes = payload.model_dump(exclude_unset=True)
-    start, end = _resolve_dates(trip, changes)
+    start, end = _resolve_dates(trip, changes, now)
     if payload.members is None:
         members = len(trip.members)
     else:
@@ -380,14 +381,16 @@ def update_trip(
     If the edit raises the trip's price (more days, more people beyond the
     included five), the difference is charged to the caller's credits, or
     nothing changes (402). If it lowers it, the difference is refunded to
-    the trip's owner, while the trip is more than a day from starting."""
+    the trip's owner, until the trip locks (24 hours into its first day);
+    after that the start date can't change (409), and a cut keeps what was
+    paid on the trip for later additions instead of refunding it."""
     changes = payload.model_dump(exclude_unset=True)
     area_ids = changes.pop("area_ids", None)
     changes.pop("members", None)
     changes.pop("notify_members", None)
     changes.pop("expected_price_cents", None)
     before = TripSnapshot.of(trip) if payload.notify_members else None
-    start, end = _resolve_dates(trip, changes)
+    start, end = _resolve_dates(trip, changes, now)
     _check_no_items_left_out(session, trip, user, start, end)
     with session.begin_nested():
         for field, value in changes.items():
@@ -442,13 +445,21 @@ def _check_no_items_left_out(
     )
 
 
-def _resolve_dates(trip: Trip, changes: dict[str, object]) -> tuple[date, date]:
-    """The dates an edit would leave the trip with, or 422."""
+def _resolve_dates(trip: Trip, changes: dict[str, object], now: datetime) -> tuple[date, date]:
+    """The dates an edit would leave the trip with, or 422. Once the trip has
+    locked (app.services.trip_lock) its start date is fixed, 409: otherwise a
+    used trip could be moved onto new dates and planned again. Its end date
+    still moves either way; cutting it gives nothing back by then (see
+    app.services.credits), and adding to it is charged as usual."""
     for field in NOT_NULLABLE:
         if field in changes and changes[field] is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{field} cannot be null")
     start = changes.get("start_date", trip.start_date)
     end = changes.get("end_date", trip.end_date)
+    if start != trip.start_date and is_locked(trip, now):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "The trip has locked, so its start date can't change"
+        )
     if end < start:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "end_date must be on or after start_date"
