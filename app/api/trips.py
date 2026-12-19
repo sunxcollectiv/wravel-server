@@ -214,14 +214,21 @@ def create_trip(payload: TripCreate, user: CurrentUser, session: SessionDep, now
 
 
 def _settle(
-    session: SessionDep, trip: Trip, payer: User, now: datetime, expected: int | None
+    session: SessionDep,
+    trip: Trip,
+    payer: User,
+    now: datetime,
+    expected: int | None,
+    window_open: bool | None = None,
 ) -> Settlement:
     """Charge the caller, or refund the owner, the difference between what
     the trip now costs and what's been paid, inside the caller's savepoint
     so a refusal undoes the edit too. 402 carries the numbers the client needs to sell credits and
     retry the same request."""
     try:
-        return credits.settle(session, trip, payer, now=now, expected_price_cents=expected)
+        return credits.settle(
+            session, trip, payer, now=now, expected_price_cents=expected, window_open=window_open
+        )
     except InsufficientCredits as exc:
         raise HTTPException(
             status.HTTP_402_PAYMENT_REQUIRED,
@@ -392,6 +399,8 @@ def update_trip(
     before = TripSnapshot.of(trip) if payload.notify_members else None
     start, end = _resolve_dates(trip, changes, now)
     _check_no_items_left_out(session, trip, user, start, end)
+    # Refunds are judged by the trip before the edit, as its quote was.
+    window_open = credits.refund_window_open(trip, now)
     with session.begin_nested():
         for field, value in changes.items():
             setattr(trip, field, value)
@@ -401,7 +410,7 @@ def update_trip(
             _set_members(session, trip, payload.members, replace=True)
         if "start_date" in changes or "end_date" in changes:
             sync_trip_days(trip)
-        _settle(session, trip, user, now, payload.expected_price_cents)
+        _settle(session, trip, user, now, payload.expected_price_cents, window_open)
     if before is not None:
         notify_trip_updated(session, trip, user, before)
     session.commit()
