@@ -1858,3 +1858,141 @@ class TermsVersionUpdate(BaseModel):
 class TermsVersionAdminRead(TermsVersionRead):
     created_at: datetime
     updated_at: datetime
+
+
+# --- support email (a Resend inbox; app/api/support.py) ---
+
+SupportFolder = Literal["inbox", "archive", "spam", "trash", "sent"]
+
+
+class SupportLabel(BaseModel):
+    id: str
+    name: str
+    color: str  # "#RRGGBB"
+
+
+class SupportCustomer(BaseModel):
+    """Who the conversation is with: the sender of a thread a customer
+    started, the recipient of one staff started."""
+
+    address: str | None
+    name: str | None
+    # The verified account with that address, when there is one.
+    user_id: uuid.UUID | None
+
+
+class SupportThreadSummary(BaseModel):
+    """A thread as the inbox lists it."""
+
+    id: str
+    subject: str | None
+    folder: SupportFolder
+    # False while any message in it is unread.
+    read: bool
+    email_count: int
+    has_attachment: bool
+    # When it last had a message, either way.
+    last_activity_at: datetime
+    customer: SupportCustomer
+    labels: list[SupportLabel]
+
+
+class SupportThreadPage(BaseModel):
+    """Most recently active first. While `has_more`, pass `next_after` as
+    `after` for the next page."""
+
+    items: list[SupportThreadSummary]
+    has_more: bool
+    next_after: str | None
+
+
+class SupportAttachment(BaseModel):
+    id: str
+    filename: str | None
+    size: int | None  # bytes
+
+
+class SupportMessageRead(BaseModel):
+    """One email in a thread. `html` is safe to show: cleaned of scripts,
+    styles, forms, frames and images on the way through. A message with no
+    `html` has only `text`."""
+
+    id: str
+    direction: Literal["inbound", "outbound"]
+    from_: str = Field(serialization_alias="from")
+    to: list[str]
+    cc: list[str]
+    reply_to: list[str]
+    subject: str | None
+    text: str | None
+    html: str | None
+    attachments: list[SupportAttachment]
+    read: bool
+    # When it arrived, or was sent.
+    received_at: datetime
+
+
+class SupportThreadRead(BaseModel):
+    id: str
+    subject: str | None
+    folder: SupportFolder
+    read: bool
+    customer: SupportCustomer
+    labels: list[SupportLabel]
+    # Oldest first.
+    messages: list[SupportMessageRead]
+
+
+class SupportCounts(BaseModel):
+    """For the console's badge."""
+
+    # Threads in the inbox folder with an unread message.
+    unread: int
+    drafts: int
+
+
+_SupportCc = Annotated[list[EmailStr], Field(default_factory=list, max_length=10)]
+# The console makes one per message it sends, and sends it again with a retry,
+# so a send that timed out but went through isn't sent twice.
+_IdempotencyKey = Annotated[str | None, Field(default=None, min_length=1, max_length=256)]
+
+
+class SupportReplyCreate(BaseModel):
+    """A reply, in Markdown: lists, bold, italics, links, headings, quotes."""
+
+    body: str = Field(min_length=1, max_length=100_000)
+    cc: _SupportCc
+    # Move the thread to the archive once it's sent (done with it).
+    archive: bool = False
+    idempotency_key: _IdempotencyKey
+
+
+class SupportThreadCreate(BaseModel):
+    """Writing to a customer first. The body is Markdown, as a reply's."""
+
+    to: EmailStr
+    subject: str = Field(min_length=1, max_length=1000, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=100_000)
+    cc: _SupportCc
+    idempotency_key: _IdempotencyKey
+
+
+class SupportSent(BaseModel):
+    # Resend's id for the email sent.
+    email_id: str
+
+
+class SupportThreadUpdate(BaseModel):
+    # true marks every message read; false marks the thread unread.
+    read: bool | None = None
+    # "archive" to close it, "inbox" to reopen it; "sent" can't be set.
+    folder: Literal["inbox", "archive", "spam", "trash"] | None = None
+
+
+class SupportPreviewRequest(BaseModel):
+    body: str = Field(max_length=100_000)
+
+
+class SupportPreview(BaseModel):
+    # The HTML part the Markdown would be sent as.
+    html: str

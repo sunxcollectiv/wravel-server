@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     # must be verified for sending in Resend. Without it a local server logs
     # the email instead of sending it, and any other refuses to register.
     mail_from: str | None = None
+    # The Resend inbox support email lives in (Resend dashboard, Inboxes),
+    # by its address, e.g. "support@wravel.app", or its id. Resend keeps the
+    # threads, their read state and folders; the admin console reads and
+    # answers them through /admin/support, with RESEND_API_KEY (which must
+    # have full access). Without it those routes answer 503.
+    support_inbox: str | None = None
     # This server's address as phones reach it, e.g. https://api.wravel.app.
     # Links in emails (password resets) point here, and the apps open them
     # through the files under /.well-known (app/api/app_links.py).

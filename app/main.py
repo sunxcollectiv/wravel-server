@@ -66,6 +66,7 @@ TAGS_METADATA = [
     {"name": "admin/app-releases", "description": "[admin] The app's store releases and their notes, and per platform the oldest version still served."},
     {"name": "admin/areas", "description": "[admin] Curate the area taxonomy — create, edit, delete."},
     {"name": "admin/places", "description": "[admin] Manage the shared place catalogue — browse, edit, force a Google refresh."},
+    {"name": "admin/support", "description": "[admin] The support inbox, kept in Resend Inboxes: threads with customers, read, answered in Markdown, and archived from the console."},
     {"name": "admin/received-mail", "description": "[admin] Inbound travel-confirmation mail pipeline (dev tooling): retrieve → extract → import."},
     {"name": "admin/received-images", "description": "[admin] Image pipeline step endpoints (dev tooling): upload → extract → import."},
 ]
