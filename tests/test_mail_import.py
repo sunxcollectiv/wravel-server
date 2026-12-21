@@ -414,7 +414,25 @@ def test_import_grace_around_trip_dates(client, make_user, admin, make_trip, res
         assert body["trip_id"] == trip["id"]
 
 
-def test_import_grace_is_for_transit_only(client, make_user, admin, make_trip, resend, mail_extractor):
+@pytest.mark.parametrize(
+    ("check_in", "outcome"),
+    [("2026-04-08T21:00", "placed"), ("2026-04-08T20:59", "no_match")],
+)
+def test_import_places_a_late_check_in_the_evening_before(
+    client, make_user, admin, make_trip, resend, mail_extractor, check_in, outcome
+):
+    sun = make_user("sun")
+    make_trip(sun)  # 2026-04-09 .. 04-15
+    stay = Extraction(category="lodging", confidence=0.9, summary="hotel", items=[ExtractedItem(
+        kind="lodging", title="Hotel", start_local=check_in, start_timezone="Asia/Tokyo",
+        end_local="2026-04-10T11:00", end_timezone="Asia/Tokyo",
+    )])
+    _make_extracted(client, admin, resend, mail_extractor, "re_h", "sun@example.com", stay)
+
+    assert client.post("/admin/received/mail/import/re_h", headers=admin).json()["outcome"] == outcome
+
+
+def test_import_grace_is_not_for_activities(client, make_user, admin, make_trip, resend, mail_extractor):
     sun = make_user("sun")
     make_trip(sun)  # 2026-04-09 .. 04-15
     dinner = Extraction(category="other", confidence=0.9, summary="dinner", items=[ExtractedItem(

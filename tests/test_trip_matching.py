@@ -1,7 +1,7 @@
 """Which trips an item may be on, by its dates, with grace windows for transit
-(app.services.trip_matching): the rule every item is held to, the one
-matching a booking to a trip, and the one placing transit added by hand among
-the trips of a group."""
+and late check-ins (app.services.trip_matching): the rule every item is held
+to, the one matching a booking to a trip, and the one placing transit added by
+hand among the trips of a group."""
 import uuid
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -40,7 +40,7 @@ def _rental(picked_up, dropped_off):
     )
 
 
-def test_anything_but_transit_stays_inside_the_dates():
+def test_an_activity_stays_inside_the_dates():
     assert fits(JAPAN, _thing("2026-04-09T00:00"))
     assert fits(JAPAN, _thing("2026-04-15T23:59"))
     assert not fits(JAPAN, _thing("2026-04-08T23:59"))  # lunch before it starts
@@ -88,7 +88,24 @@ def test_grace_bounds():
     assert match_trip([JAPAN], [_flight("2026-04-07T22:00", "2026-04-07T23:00")]) is None
 
 
-def test_grace_is_for_transit_only():
+def _stay(checks_in, checks_out):
+    return Stretch(
+        datetime.fromisoformat(checks_in), datetime.fromisoformat(checks_out), lodging=True
+    )
+
+
+def test_a_stay_may_check_in_late_the_evening_before():
+    assert fits(JAPAN, _stay("2026-04-08T21:00", "2026-04-10T11:00"))
+    assert not fits(JAPAN, _stay("2026-04-08T20:59", "2026-04-10T11:00"))
+    assert not fits(JAPAN, _stay("2026-04-07T22:00", "2026-04-10T11:00"))
+    # Only by grace, so a trip whose own dates take it wins.
+    assert not fits(JAPAN, _stay("2026-04-08T21:00", "2026-04-10T11:00"), grace=False)
+    # The end gets no grace.
+    assert not fits(JAPAN, _stay("2026-04-13T15:00", "2026-04-16T02:00"))
+    assert not fits(JAPAN, _stay("2026-04-08T21:00", "2026-04-16T02:00"))
+
+
+def test_an_activity_gets_no_grace():
     dinner = Stretch(datetime(2026, 4, 8, 22, 0))
     assert match_trip([JAPAN], [dinner]) is None
 

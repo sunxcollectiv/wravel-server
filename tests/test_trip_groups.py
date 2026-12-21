@@ -269,7 +269,7 @@ def test_itinerary_marks_an_empty_day_between_trips_as_a_gap(client, make_user, 
     assert client.delete(f"/trips/{early['id']}", headers=sun).status_code == 204
 
     # Something planned on a day no trip covers keeps that day out of the gap:
-    # only transit can be, landing late the evening before a trip.
+    # transit can be, landing late the evening before a trip.
     _add(client, sun, japan, "Ferry", "2026-04-08T19:00:00", kind="transit",
          ends_at="2026-04-08T22:00:00")
 

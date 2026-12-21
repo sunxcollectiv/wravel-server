@@ -10,10 +10,10 @@ pass their own receipt in.
 
 The trip is matched by the booking's dates among the trips the owner is on,
 in any role (see app.services.trip_matching: date overlap first, then a grace
-window for transit landing the evening before or leaving the small hours after
-a trip). When several trips match equally, the booking's passengers settle it
-if they can: the one trip that someone other than the owner is matched on.
-Otherwise the oldest wins. No match leaves the receipt ``extracted`` with a
+window for transit landing, or a stay checking in, late the evening before a
+trip, and for transit leaving in the small hours after it). When several trips
+match equally, the booking's passengers settle it if they can: the one trip
+that someone other than the owner is matched on. Otherwise the oldest wins. No match leaves the receipt ``extracted`` with a
 ``no_match`` outcome, to be re-run once a trip fits. Creating a new trip is
 out of scope.
 

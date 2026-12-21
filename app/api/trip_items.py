@@ -80,8 +80,9 @@ def _check_in_trip(
     starts_at: datetime,
     ends_at: datetime | None,
 ) -> None:
-    """422 unless the item fits the trip's dates: only transit may reach past
-    them, by its grace windows. Checked on the settled local times."""
+    """422 unless the item fits the trip's dates: only transit and a late
+    check-in the evening before may reach past them, by their grace windows.
+    Checked on the settled local times."""
     if not fits(trip, stretch_of(kind, transit_mode, starts_at, ends_at)):
         raise OutsideTripDates()
 
