@@ -210,21 +210,28 @@ def _landed_stretches(
     booking itself as well as those already on the trip."""
     roster = _roster(session, trip)
     owner = _owner_rows(roster, receipt)
+    # Who each item is for, and when it lands as the import will store it: a
+    # transit with no arrival time stores none, whatever its stretch says.
     parties = [
-        ({member.id for member in _passengers(roster, item, chain) or owner}, stretch)
+        (
+            {member.id for member in _passengers(roster, item, chain) or owner},
+            stretch,
+            _as_datetime((item.get("segments") or [item])[-1].get("end_local")),
+        )
         for item, stretch in booking
     ]
     landed = []
-    for people, stretch in parties:
+    for people, stretch, _ in parties:
         if stretch.lodging:
             day = datetime.combine(stretch.starts_at.date(), time(0))
             landings = [
-                other.last
-                for others, other in parties
+                lands
+                for others, other, lands in parties
                 if other.transit
                 and not other.rental
+                and lands is not None
                 and people & others
-                and other.last.date() == day.date()
+                and lands.date() == day.date()
             ]
             if (on_trip := _last_landing(session, trip, people, day)) is not None:
                 landings.append(on_trip)

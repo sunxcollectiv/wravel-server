@@ -201,6 +201,12 @@ def test_a_stay_the_night_before_needs_a_late_flight(
     # A flight landing too early for the trip takes the stay down with it.
     early = _booking(_eve_stay(), _eve_flight("2026-04-08T20:00"))
     _upload(client, image_extractor, sun, early, outcome="no_match")
+    # So does one leaving late with no landing time: it lands nowhere we know.
+    unknown = _eve_flight("2026-04-08T23:00")
+    unknown = unknown.model_copy(update={"segments": [unknown.segments[0].model_copy(
+        update={"start_local": "2026-04-08T22:00", "end_local": None}
+    )]})
+    _upload(client, image_extractor, sun, _booking(_eve_stay(), unknown), outcome="no_match")
 
 
 def test_someone_elses_late_flight_doesnt_place_the_stay(
