@@ -1,5 +1,7 @@
 """An imported stay checks in 90 minutes after its people land that day, so a
 fresh import never puts the hotel before the flight that gets them there."""
+import pytest
+
 from app.services.mail_extraction import (
     ExtractedItem,
     ExtractedLodging,
@@ -42,12 +44,12 @@ def _flight(lands: str = "2026-04-10T17:30") -> Extraction:
 STAY = Extraction(category="lodging", confidence=0.9, summary="Hotel", items=[STAY_ITEM])
 
 
-def _upload(client, image_extractor, uploader, extraction) -> None:
+def _upload(client, image_extractor, uploader, extraction, outcome="placed") -> None:
     image_extractor.result = extraction
     response = client.post(
         "/received/images/process", files={"file": ("b.png", PNG, "image/png")}, headers=uploader
     )
-    assert response.status_code == 201 and response.json()["outcome"] == "placed", response.text
+    assert response.status_code == 201 and response.json()["outcome"] == outcome, response.text
 
 
 def _check_in(client, trip, viewer) -> str:
@@ -150,3 +152,84 @@ def test_returning_a_rental_car_that_day_doesnt_move_the_stay(
     _upload(client, image_extractor, sun, rental)
     _upload(client, image_extractor, sun, STAY)
     assert _check_in(client, trip, sun) == "2026-04-10T15:00:00"
+
+
+# --- the night before the trip (04-09 .. 04-15) ---
+
+
+def _eve_stay(starts: str = "2026-04-08T15:00") -> ExtractedItem:
+    return STAY_ITEM.model_copy(update={"start_local": starts})
+
+
+def _eve_flight(lands: str) -> ExtractedItem:
+    flight = _flight_item(lands)
+    segment = flight.segments[0].model_copy(update={"start_local": "2026-04-07T17:00"})
+    return flight.model_copy(update={"segments": [segment]})
+
+
+def _booking(*items: ExtractedItem) -> Extraction:
+    return Extraction(category="other", confidence=0.9, summary="Booking", items=list(items))
+
+
+@pytest.mark.parametrize("starts", ["2026-04-08T15:00", "2026-04-08"])
+def test_a_stay_the_night_before_follows_a_late_flight_on_the_trip(
+    client, make_user, make_trip, image_extractor, starts
+):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    _upload(client, image_extractor, sun, _booking(_eve_flight("2026-04-08T21:30")))
+    _upload(client, image_extractor, sun, _booking(_eve_stay(starts)))
+    assert _check_in(client, trip, sun) == "2026-04-08T23:00:00"
+
+
+def test_a_stay_the_night_before_follows_a_late_flight_in_its_booking(
+    client, make_user, make_trip, image_extractor
+):
+    sun = make_user("sun")
+    trip = make_trip(sun)
+    package = _booking(_eve_stay(), _eve_flight("2026-04-08T23:00"))
+    _upload(client, image_extractor, sun, package)
+    assert _check_in(client, trip, sun) == "2026-04-08T23:59:00"
+
+
+def test_a_stay_the_night_before_needs_a_late_flight(
+    client, make_user, make_trip, image_extractor
+):
+    sun = make_user("sun")
+    make_trip(sun)
+    _upload(client, image_extractor, sun, _booking(_eve_stay()), outcome="no_match")
+    # A flight landing too early for the trip takes the stay down with it.
+    early = _booking(_eve_stay(), _eve_flight("2026-04-08T20:00"))
+    _upload(client, image_extractor, sun, early, outcome="no_match")
+    # So does one leaving late with no landing time: it lands nowhere we know.
+    unknown = _eve_flight("2026-04-08T23:00")
+    unknown = unknown.model_copy(update={"segments": [unknown.segments[0].model_copy(
+        update={"start_local": "2026-04-08T22:00", "end_local": None}
+    )]})
+    _upload(client, image_extractor, sun, _booking(_eve_stay(), unknown), outcome="no_match")
+
+
+def test_someone_elses_late_flight_doesnt_place_the_stay(
+    client, make_user, make_trip, add_member, image_extractor
+):
+    sun, bob = make_user("sun"), make_user("bob")
+    trip = make_trip(sun)
+    add_member(trip["id"], sun, bob)
+    _upload(client, image_extractor, bob, _booking(_eve_flight("2026-04-08T21:30")))
+    _upload(client, image_extractor, sun, _booking(_eve_stay()), outcome="no_match")
+
+
+def test_a_stay_goes_to_the_trip_its_guests_flight_is_on(
+    client, make_user, make_trip, image_extractor
+):
+    # Two trips starting the same day: the older one has no late flight.
+    sun = make_user("sun")
+    make_trip(sun)
+    newer = make_trip(sun)
+    flight = client.post(f"/trips/{newer['id']}/items", headers=sun, json={
+        "kind": "transit", "title": "Flight",
+        "starts_at": "2026-04-08T17:00:00", "ends_at": "2026-04-08T22:00:00",
+    })
+    assert flight.status_code == 201, flight.text
+    _upload(client, image_extractor, sun, _booking(_eve_stay()))
+    assert _check_in(client, newer, sun) == "2026-04-08T23:30:00"

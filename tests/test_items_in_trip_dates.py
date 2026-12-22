@@ -42,6 +42,23 @@ def test_adding_an_item_outside_the_dates_is_refused(client, make_user, make_tri
     assert _post(client, trip, sun, **flight, **red_eye).status_code == 201
 
 
+def test_a_stay_may_check_in_from_nine_the_evening_before(client, make_user, make_trip):
+    sun = make_user("sun")
+    trip = make_trip(sun)  # 04-09 .. 04-15
+    stay = {"kind": "lodging", "ends_at": "2026-04-11T11:00:00"}
+    assert _post(client, trip, sun, **stay, starts_at="2026-04-08T20:59:00").status_code == 422
+    item = _add(client, trip, sun, **stay, starts_at="2026-04-08T21:00:00")
+    url = f"/trips/{trip['id']}/items/{item['id']}"
+    later = client.patch(url, json={"starts_at": "2026-04-08T23:30:00"}, headers=sun)
+    assert later.status_code == 200, later.text
+    earlier = client.patch(url, json={"starts_at": "2026-04-08T15:00:00"}, headers=sun)
+    assert earlier.status_code == 422
+    # Starting the trip a day later would leave it behind.
+    moved = client.patch(f"/trips/{trip['id']}", json={"start_date": "2026-04-10"}, headers=sun)
+    assert moved.status_code == 409, moved.text
+    assert moved.json()["detail"]["item_ids"] == [item["id"]]
+
+
 def test_moving_an_item_out_is_refused(client, make_user, make_trip):
     sun = make_user("sun")
     trip = make_trip(sun)
