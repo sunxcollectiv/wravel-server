@@ -110,7 +110,7 @@ def fits(trip: Trip, stretch: Stretch, *, grace: bool = True) -> bool:
     return fits_dates(trip.start_date, trip.end_date, stretch, grace=grace)
 
 
-def _oldest_first(trips: Iterable[Trip]) -> list[Trip]:
+def oldest_first(trips: Iterable[Trip]) -> list[Trip]:
     return sorted(trips, key=lambda trip: (trip.created_at, str(trip.id)))
 
 
@@ -121,9 +121,9 @@ def matching_trips(trips: Iterable[Trip], stretches: Sequence[Stretch]) -> list[
     if not stretches:
         return []
     fitting = [t for t in trips if all(fits(t, s) for s in stretches)]
-    return _oldest_first(
+    return oldest_first(
         t for t in fitting if all(fits(t, s, grace=False) for s in stretches)
-    ) or _oldest_first(fitting)
+    ) or oldest_first(fitting)
 
 
 def match_trip(trips: Iterable[Trip], stretches: Sequence[Stretch]) -> Trip | None:

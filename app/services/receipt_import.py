@@ -29,7 +29,10 @@ gets the conventional times — check-in 15:00, check-out 11:00 — rather than
 midnight; one with no check-out (or a same-day one) is assumed to be one
 night. When its people land on the check-in day, it checks in 90 minutes
 after the last of them does instead, so a fresh import never puts the hotel
-before the flight that gets them there (see `_check_in_after_arrival`). Its
+before the flight that gets them there (see `_check_in_after_arrival`). That
+also places a stay booked for the night before a trip: its stated check-in is
+too early for the trip's dates, but not the one a late flight gives it (see
+`_landed_stretches`). Its
 details (property type, phone, cancellation deadline) are cleaned up onto the
 item's lodging row, and what it says about rooms becomes
 the item's rooms (see `_rooms`). It's all the user's to edit afterwards.
@@ -37,7 +40,7 @@ the item's rooms (see `_rooms`). It's all the user's to edit afterwards.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
 
@@ -62,7 +65,7 @@ from app.models import (
 from app.schemas import ParticipantSet, TripItemCreate
 from app.services.passengers import match_sender, match_travelers
 from app.services.place_resolver import PlaceCache, resolve_place
-from app.services.trip_matching import Stretch, matching_trips, search_window, stretch_of
+from app.services.trip_matching import Stretch, matching_trips, oldest_first, search_window, stretch_of
 
 Receipt = EmailReceipt | ImageReceipt
 
@@ -103,11 +106,11 @@ def _as_datetime(local: Any, *, date_only_at: time = time(0)) -> datetime | None
     return parsed
 
 
-def _booking_stretches(extraction: dict[str, Any]) -> list[Stretch]:
-    """Each item of the booking as the trip matcher sees it. A transit leaves
-    when its first leg does and lands when its last leg does; an item none of
-    whose times can be read is left out."""
-    stretches: list[Stretch] = []
+def _booking_stretches(extraction: dict[str, Any]) -> list[tuple[dict[str, Any], Stretch]]:
+    """Each item of the booking, and it as the trip matcher sees it. A transit
+    leaves when its first leg does and lands when its last leg does; an item
+    none of whose times can be read is left out."""
+    stretches: list[tuple[dict[str, Any], Stretch]] = []
     for item in extraction.get("items") or []:
         parts: list[dict[str, Any]] = item.get("segments") or [item]
         moments = [
@@ -121,7 +124,7 @@ def _booking_stretches(extraction: dict[str, Any]) -> list[Stretch]:
         departs = _as_datetime(parts[0].get("start_local")) or min(moments)
         arrives = _as_datetime(parts[-1].get("end_local")) or max(moments)
         stretches.append(
-            stretch_of(item.get("kind"), item.get("transit_mode"), departs, arrives)
+            (item, stretch_of(item.get("kind"), item.get("transit_mode"), departs, arrives))
         )
     return stretches
 
@@ -164,13 +167,86 @@ def _passengers(
     return [sender] if sender is not None else []
 
 
+def _owner_rows(roster: list[TripMember], receipt: Receipt) -> list[TripMember]:
+    return [member for member in roster if member.user_id == receipt.user_id]
+
+
+def _last_landing(
+    session: Session, trip: Trip, people: set[Any], day: datetime
+) -> datetime | None:
+    """When the last of the trip's transit carrying any of `people` lands on
+    the day starting at `day`, if any does. Not car rentals, whose end is a
+    drop-off, not a landing."""
+    return session.scalar(
+        select(func.max(TripItem.ends_at))
+        .join(TripItem.participants)
+        .where(
+            TripItem.trip_id == trip.id,
+            TripItem.kind == TripItemKind.TRANSIT,
+            TripItem.transit_mode.is_distinct_from(TransitMode.CAR_RENTAL),
+            TripItemParticipant.member_id.in_(people),
+            TripItem.ends_at >= day,
+            TripItem.ends_at < day + timedelta(days=1),
+        )
+    )
+
+
+def _check_in_for(landing: datetime) -> datetime:
+    """CHECK_IN_AFTER_ARRIVAL past a landing, kept on its day: one late enough
+    to push it past midnight checks in at 23:59."""
+    last_minute = landing.replace(hour=23, minute=59, second=0, microsecond=0)
+    return min(landing + CHECK_IN_AFTER_ARRIVAL, last_minute)
+
+
+def _landed_stretches(
+    session: Session,
+    trip: Trip,
+    receipt: Receipt,
+    chain: list[Any],
+    booking: list[tuple[dict[str, Any], Stretch]],
+) -> list[Stretch]:
+    """The booking as it would stand on `trip` once its stays check in after
+    their people land (see `_check_in_after_arrival`), counting flights in the
+    booking itself as well as those already on the trip."""
+    roster = _roster(session, trip)
+    owner = _owner_rows(roster, receipt)
+    parties = [
+        ({member.id for member in _passengers(roster, item, chain) or owner}, stretch)
+        for item, stretch in booking
+    ]
+    landed = []
+    for people, stretch in parties:
+        if stretch.lodging:
+            day = datetime.combine(stretch.starts_at.date(), time(0))
+            landings = [
+                other.last
+                for others, other in parties
+                if other.transit
+                and not other.rental
+                and people & others
+                and other.last.date() == day.date()
+            ]
+            if (on_trip := _last_landing(session, trip, people, day)) is not None:
+                landings.append(on_trip)
+            if landings:
+                stretch = replace(stretch, starts_at=_check_in_for(max(landings)))
+        landed.append(stretch)
+    return landed
+
+
 def _match_trip(session: Session, receipt: Receipt, extraction: dict[str, Any]) -> Trip | None:
     """The member-trip the booking belongs to (see app.services.trip_matching).
     Among several that match equally, it's the only one where the booking is
     for someone besides the owner: being on all of them, the owner can't tell
     them apart, but a fellow passenger who is on just one can. Failing that,
-    the oldest."""
-    stretches = _booking_stretches(extraction)
+    the oldest.
+
+    A booking with a stay that fits no trip as stated is tried again with the
+    stay checking in after its people land, which is when it will: a hotel
+    booked "from 15:00" the evening before a trip, for a flight landing at
+    22:00, is that trip's first night."""
+    booking = _booking_stretches(extraction)
+    stretches = [stretch for _, stretch in booking]
     if not stretches:
         return None
     first, last = search_window(stretches)
@@ -179,11 +255,19 @@ def _match_trip(session: Session, receipt: Receipt, extraction: dict[str, Any]) 
         select(Trip).where(
             Trip.id.in_(member_trip_ids), Trip.start_date <= last, Trip.end_date >= first
         )
-    )
+    ).all()
+    chain = _sender_chain(receipt, extraction)
     candidates = matching_trips(nearby, stretches)
+    if not candidates and any(stretch.lodging for stretch in stretches):
+        candidates = oldest_first(
+            trip
+            for trip in nearby
+            if matching_trips(
+                [trip], _landed_stretches(session, trip, receipt, chain, booking)
+            )
+        )
     if len(candidates) <= 1:
         return candidates[0] if candidates else None
-    chain = _sender_chain(receipt, extraction)
     told_apart = [
         trip
         for trip in candidates
@@ -377,22 +461,10 @@ def _check_in_after_arrival(
     if not people:
         return payload
     day = datetime.combine(payload.starts_at.date(), time(0))
-    last_arrival = session.scalar(
-        select(func.max(TripItem.ends_at))
-        .join(TripItem.participants)
-        .where(
-            TripItem.trip_id == trip.id,
-            TripItem.kind == TripItemKind.TRANSIT,
-            TripItem.transit_mode.is_distinct_from(TransitMode.CAR_RENTAL),
-            TripItemParticipant.member_id.in_(people),
-            TripItem.ends_at >= day,
-            TripItem.ends_at < day + timedelta(days=1),
-        )
-    )
+    last_arrival = _last_landing(session, trip, people, day)
     if last_arrival is None:
         return payload
-    check_in = min(last_arrival + CHECK_IN_AFTER_ARRIVAL, day.replace(hour=23, minute=59))
-    return payload.model_copy(update={"starts_at": check_in})
+    return payload.model_copy(update={"starts_at": _check_in_for(last_arrival)})
 
 
 def _link_source(item: TripItem, receipt: Receipt) -> None:
@@ -421,7 +493,7 @@ def import_receipt(session: Session, receipt: Receipt) -> ImportOutcome:
     cache: PlaceCache = {}  # one place per booking (a layover airport resolves once)
     roster = _roster(session, trip)
     chain = _sender_chain(receipt, extraction)
-    owner = [member for member in roster if member.user_id == receipt.user_id]
+    owner = _owner_rows(roster, receipt)
     count = 0
     # Stays last, so one booked with its flight (a package) can check in after it.
     items = sorted(extraction.get("items") or [], key=lambda item: item.get("kind") == "lodging")
